@@ -15,13 +15,14 @@ from pydantic import BaseModel
 
 from . import __version__
 from .config import ServiceConfig, UserSettings
+from .cookies import EphemeralCookieVault
 from .db import Database
 from .engines.ffmpeg_manager import FFmpegManager
 from .engines.router import EngineRouter
 from .engines.ytdlp_engine import AuthRequiredError
 from .jobs import JobManager
 from .logging_setup import setup_logging
-from .models import DownloadRequest, InfoRequest, OpenFolderRequest
+from .models import CookieUploadRequest, DownloadRequest, InfoRequest, OpenFolderRequest
 from .security import ALLOWED_ORIGIN_RE, PairingManager, require_token, validate_public_url
 from .ws import ConnectionManager
 
@@ -72,6 +73,10 @@ class AdapterReportRequest(BaseModel):
     reason: str | None = None
 
 
+class PermissionUpdateRequest(BaseModel):
+    policy: str  # "always" | "deny"
+
+
 def create_app(config: ServiceConfig | None = None) -> FastAPI:
     svc_config = config or ServiceConfig()
     log_file = setup_logging(svc_config.logs_dir)
@@ -80,7 +85,15 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     pairing = PairingManager()
     ffmpeg = FFmpegManager(svc_config.engines_dir)
     router = EngineRouter(ffmpeg=ffmpeg)
-    jobs = JobManager(config=svc_config, db=db, ws=ws_manager, ffmpeg=ffmpeg, engine_runner=router.download)
+    cookies = EphemeralCookieVault(temp_dir=svc_config.temp_dir)
+    jobs = JobManager(
+        config=svc_config,
+        db=db,
+        ws=ws_manager,
+        ffmpeg=ffmpeg,
+        engine_runner=router.download,
+        cookie_resolver=lambda ref: cookies.checkout_file(ref, consume=True),
+    )
     started_at = time.monotonic()
 
     @asynccontextmanager
@@ -89,6 +102,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         logger.info("SaveKit service starting on %s:%s", svc_config.host, svc_config.port)
         yield
         jobs.shutdown()
+        cookies.clear_all()
         logger.info("SaveKit service shutting down")
 
     app = FastAPI(
@@ -103,6 +117,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.pairing = pairing
     app.state.ffmpeg = ffmpeg
     app.state.router = router
+    app.state.cookies = cookies
     app.state.jobs = jobs
     app.state.log_file = log_file
     app.state.started_at = started_at
@@ -137,9 +152,15 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+        def _extract() -> dict[str, Any]:
+            with cookies.checkout_file(body.cookiesRef, consume=False) as cookiefile:
+                info = router.extract_info(clean_url, cookiefile=cookiefile, hint=body.hint)
+                return info.model_dump()
+
         try:
-            info = await asyncio.to_thread(router.extract_info, clean_url, hint=body.hint)
-            return info.model_dump()
+            return await asyncio.to_thread(_extract)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(exc)) from exc
         except AuthRequiredError as exc:
             return {
                 "url": clean_url,
@@ -154,6 +175,43 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             }
         except Exception as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    @app.post("/api/cookies")
+    async def post_cookies(
+        body: CookieUploadRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            ref, expires_at = cookies.store(body.domain, body.cookies)
+            return {"cookiesRef": ref, "domain": body.domain.lower(), "expiresAt": expires_at}
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.get("/api/permissions")
+    async def get_permissions(_: str = Depends(require_token)) -> dict[str, Any]:
+        return {"permissions": db.list_permissions()}
+
+    @app.put("/api/permissions/{domain}")
+    async def put_permission(
+        domain: str,
+        body: PermissionUpdateRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        if body.policy not in ("always", "deny"):
+            raise HTTPException(status_code=400, detail="Politika yalnızca 'always' veya 'deny' olabilir.")
+        db.set_permission(domain, body.policy)
+        return {"ok": True, "permissions": db.list_permissions()}
+
+    @app.delete("/api/permissions/{domain}")
+    async def delete_permission(domain: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        db.delete_permission(domain)
+        return {"ok": True, "permissions": db.list_permissions()}
+
+    @app.delete("/api/permissions")
+    async def clear_permissions(_: str = Depends(require_token)) -> dict[str, Any]:
+        db.clear_permissions()
+        cookies.clear_all()
+        return {"ok": True, "permissions": []}
 
     @app.post("/api/download", status_code=status.HTTP_202_ACCEPTED)
     async def post_download(
