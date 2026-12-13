@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -42,7 +43,13 @@ class FFmpegManager:
 
     def location_for_ytdlp(self) -> str | None:
         fp = self.ffmpeg_path()
-        return str(fp.parent) if fp else None
+        if not fp:
+            return None
+        bin_str = str(fp.parent)
+        current_path = os.environ.get("PATH", "")
+        if bin_str.lower() not in current_path.lower().split(os.pathsep):
+            os.environ["PATH"] = f"{bin_str}{os.pathsep}{current_path}"
+        return bin_str
 
     def get_version(self) -> str | None:
         fp = self.ffmpeg_path()

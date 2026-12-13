@@ -310,6 +310,31 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="İş bulunamadı.")
         return {"job": job}
 
+    @app.delete("/api/jobs/{job_id}")
+    async def delete_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        deleted = db.delete_job(job_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"ok": True}
+
+    @app.get("/api/archive")
+    async def get_archive(_: str = Depends(require_token)) -> dict[str, Any]:
+        lines: list[str] = []
+        if svc_config.archive_path.exists():
+            lines = [
+                ln.strip()
+                for ln in svc_config.archive_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                if ln.strip()
+            ]
+        return {"count": len(lines), "entries": lines[-200:]}
+
+    @app.delete("/api/archive")
+    async def clear_archive(_: str = Depends(require_token)) -> dict[str, Any]:
+        svc_config.archive_path.unlink(missing_ok=True)
+        gdl_archive = svc_config.archive_path.parent / "gallery_dl_archive.sqlite3"
+        gdl_archive.unlink(missing_ok=True)
+        return {"ok": True}
+
     @app.post("/api/open-folder")
     async def post_open_folder(
         body: OpenFolderRequest,

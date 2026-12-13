@@ -356,6 +356,11 @@ class Database:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_job(r) for r in rows]
 
+    def delete_job(self, job_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        return cur.rowcount > 0
+
     def record_archive(self, platform: str, media_id: str, url: str, file_path: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
