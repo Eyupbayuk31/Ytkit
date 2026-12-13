@@ -1,4 +1,5 @@
 import { REGISTERED_ADAPTERS } from '../adapters/registry';
+import { UniversalHoverController } from '../components/UniversalHover';
 import { AdapterRuntime, RuntimeBridge } from '../lib/adapterRuntime';
 import { DownloadOptions, MediaInfo } from '../lib/types';
 
@@ -52,7 +53,15 @@ export default defineContentScript({
       },
     };
 
-    const runtime = new AdapterRuntime(REGISTERED_ADAPTERS, bridge);
+    const universalHover = new UniversalHoverController(bridge);
+    let hoverStarted = false;
+    const enableUniversalHover = () => {
+      if (hoverStarted) return;
+      hoverStarted = true;
+      void universalHover.start();
+    };
+
+    const runtime = new AdapterRuntime(REGISTERED_ADAPTERS, bridge, enableUniversalHover);
     runtime.start();
 
     chrome.runtime.onMessage.addListener((msg) => {

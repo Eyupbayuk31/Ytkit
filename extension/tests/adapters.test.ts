@@ -1,6 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { YouTubeAdapter } from '../adapters/youtube';
 import { TikTokAdapter } from '../adapters/tiktok';
+import { InstagramAdapter } from '../adapters/instagram';
+import { XAdapter } from '../adapters/x';
+import { RedditAdapter } from '../adapters/reddit';
+import { TwitchAdapter } from '../adapters/twitch';
+import { FacebookAdapter } from '../adapters/facebook';
+import { REGISTERED_ADAPTERS, matchAdapter } from '../adapters/registry';
 import { AdapterRuntime, RuntimeBridge } from '../lib/adapterRuntime';
 
 function createMockBridge(): RuntimeBridge {
@@ -111,5 +117,54 @@ describe('F6 Adapters & Runtime', () => {
     );
     runtime.stop();
     vi.useRealTimers();
+  });
+
+  it('registers all 13 platform adapters and matches their domains', () => {
+    expect(REGISTERED_ADAPTERS).toHaveLength(13);
+    const urls: [string, string][] = [
+      ['https://www.youtube.com/watch?v=1', 'youtube'],
+      ['https://www.tiktok.com/@u/video/1', 'tiktok'],
+      ['https://www.instagram.com/reel/abc/', 'instagram'],
+      ['https://x.com/user/status/1', 'x'],
+      ['https://www.facebook.com/watch/?v=1', 'facebook'],
+      ['https://www.reddit.com/r/videos/comments/abc/', 'reddit'],
+      ['https://www.twitch.tv/videos/123', 'twitch'],
+      ['https://vimeo.com/1084537', 'vimeo'],
+      ['https://soundcloud.com/a/b', 'soundcloud'],
+      ['https://www.pinterest.com/pin/123/', 'pinterest'],
+      ['https://www.dailymotion.com/video/x1', 'dailymotion'],
+      ['https://kick.com/ch/videos/1', 'kick'],
+      ['https://www.bilibili.com/video/BV1xx/', 'bilibili'],
+    ];
+    for (const [href, expected] of urls) {
+      expect(matchAdapter(new URL(href))?.name).toBe(expected);
+    }
+    expect(matchAdapter(new URL('https://unknown-blog.example.org/post'))).toBeNull();
+  });
+
+  it('finds media targets on Instagram carousel, X tweet, Reddit post, Twitch VOD, and Facebook', () => {
+    const ig = new InstagramAdapter();
+    document.body.innerHTML = `<article><a href="https://www.instagram.com/p/XYZ/">Post</a><button aria-label="Next"></button><section><svg aria-label="Like"></svg></section></article>`;
+    const igTargets = ig.findTargets(document, new URL('https://www.instagram.com/p/XYZ/'));
+    expect(igTargets).toHaveLength(1);
+    expect(igTargets[0]!.kind).toBe('carousel');
+
+    const x = new XAdapter();
+    document.body.innerHTML = `<article data-testid="tweet"><a href="https://x.com/nasa/status/99"><time></time></a><div data-testid="tweetPhoto"></div><div role="group"><button data-testid="like"></button></div></article>`;
+    const xTargets = x.findTargets(document, new URL('https://x.com/home'));
+    expect(xTargets).toHaveLength(1);
+    expect(xTargets[0]!.hint).toBe('image');
+
+    const reddit = new RedditAdapter();
+    document.body.innerHTML = `<shreddit-post permalink="/r/pics/comments/1/" content-href="https://i.redd.it/abc.jpg"><div slot="credit-bar"></div></shreddit-post>`;
+    expect(reddit.findTargets(document, new URL('https://www.reddit.com/r/pics/'))).toHaveLength(1);
+
+    const twitch = new TwitchAdapter();
+    document.body.innerHTML = `<div data-target="channel-header-right"></div>`;
+    expect(twitch.findTargets(document, new URL('https://www.twitch.tv/videos/12345'))).toHaveLength(1);
+
+    const fb = new FacebookAdapter();
+    document.body.innerHTML = `<div role="article"><video></video><div><div aria-label="Share"></div></div></div>`;
+    expect(fb.findTargets(document, new URL('https://www.facebook.com/'))).toHaveLength(1);
   });
 });
