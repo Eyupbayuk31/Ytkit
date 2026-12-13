@@ -17,7 +17,8 @@ from . import __version__
 from .config import ServiceConfig, UserSettings
 from .db import Database
 from .engines.ffmpeg_manager import FFmpegManager
-from .engines.ytdlp_engine import AuthRequiredError, YtDlpEngine
+from .engines.router import EngineRouter
+from .engines.ytdlp_engine import AuthRequiredError
 from .jobs import JobManager
 from .logging_setup import setup_logging
 from .models import DownloadRequest, InfoRequest, OpenFolderRequest
@@ -78,7 +79,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     ws_manager = ConnectionManager()
     pairing = PairingManager()
     ffmpeg = FFmpegManager(svc_config.engines_dir)
-    jobs = JobManager(config=svc_config, db=db, ws=ws_manager, ffmpeg=ffmpeg)
+    router = EngineRouter(ffmpeg=ffmpeg)
+    jobs = JobManager(config=svc_config, db=db, ws=ws_manager, ffmpeg=ffmpeg, engine_runner=router.download)
     started_at = time.monotonic()
 
     @asynccontextmanager
@@ -100,6 +102,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.ws = ws_manager
     app.state.pairing = pairing
     app.state.ffmpeg = ffmpeg
+    app.state.router = router
     app.state.jobs = jobs
     app.state.log_file = log_file
     app.state.started_at = started_at
@@ -134,16 +137,15 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-        engine = YtDlpEngine(ffmpeg_location=ffmpeg.location_for_ytdlp())
         try:
-            info = await asyncio.to_thread(engine.extract_info, clean_url)
+            info = await asyncio.to_thread(router.extract_info, clean_url, hint=body.hint)
             return info.model_dump()
         except AuthRequiredError as exc:
             return {
                 "url": clean_url,
                 "platform": exc.domain,
-                "engine": engine.name,
-                "engineAttempts": [{"engine": engine.name, "ok": False, "error": str(exc)}],
+                "engine": "router",
+                "engineAttempts": [{"engine": "router", "ok": False, "error": str(exc)}],
                 "mediaType": "video",
                 "title": "Oturum Gerekli",
                 "requiresAuth": True,
