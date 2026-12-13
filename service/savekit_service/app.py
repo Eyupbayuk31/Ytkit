@@ -471,6 +471,12 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         async def serve_dashboard_index():
             return FileResponse(dashboard_dist / "index.html")
 
+    onboarding_file = Path(__file__).resolve().parents[2] / "installer" / "first_run.html"
+    if onboarding_file.exists():
+        @app.get("/onboarding")
+        async def serve_onboarding():
+            return FileResponse(onboarding_file)
+
     return app
 
 
