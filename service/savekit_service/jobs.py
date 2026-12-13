@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import errno
 import logging
+import os
+import shutil
 import subprocess
 import threading
 import time
@@ -156,6 +159,21 @@ class JobManager:
 
         settings = self.db.get_settings()
         download_root = Path(settings.downloadDir).expanduser().resolve()
+        download_root.mkdir(parents=True, exist_ok=True)
+
+        # Disk-full preflight guard (default minimum: 100 MB)
+        min_free = int(os.environ.get("SAVEKIT_MIN_FREE_BYTES", str(100 * 1024 * 1024)))
+        try:
+            free_bytes = shutil.disk_usage(download_root).free
+            if free_bytes < min_free:
+                raise OSError(errno.ENOSPC, "Disk alanı yetersiz (indirme başlatılamadı).")
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                msg = "Disk dolu: yeterli boş alan yok. Yer açtıktan sonra Tekrar İndir kullanabilirsin."
+                updated = self.db.update_job(job_id, status="failed", stage="disk_full", error=msg)
+                self.ws.broadcast_threadsafe({"type": "job.failed", "jobId": job_id, "error": msg, "job": updated})
+                return
+
         self.db.update_job(job_id, status="downloading", stage="starting", progress=0.0)
 
         cookie_ctx = self.cookie_resolver(cookies_ref) if self.cookie_resolver else None
@@ -242,6 +260,25 @@ class JobManager:
                     "error": str(exc),
                     "job": updated,
                 }
+            )
+        except (ConnectionError, TimeoutError) as exc:
+            msg = f"Ağ bağlantısı kesildi veya zaman aşımına uğradı ({exc}). Bağlantı dönünce Tekrar İndir ile devam edebilirsin."
+            logger.warning("Job %s network error: %s", job_id, exc)
+            updated = self.db.update_job(job_id, status="failed", stage="network_error", error=msg)
+            self.ws.broadcast_threadsafe(
+                {"type": "job.failed", "jobId": job_id, "error": msg, "job": updated}
+            )
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                msg = "Disk dolu: indirme yazma sırasında durduruldu."
+                stage = "disk_full"
+            else:
+                msg = str(exc)
+                stage = "failed"
+            logger.error("Job %s OS error: %s", job_id, msg)
+            updated = self.db.update_job(job_id, status="failed", stage=stage, error=msg)
+            self.ws.broadcast_threadsafe(
+                {"type": "job.failed", "jobId": job_id, "error": msg, "job": updated}
             )
         except Exception as exc:
             logger.error("Job %s failed: %s", job_id, exc)
