@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
+from .autostart import notify_windows
 from .config import ServiceConfig
 from .db import Database, utc_now_iso
 from .engines.ffmpeg_manager import FFmpegManager
@@ -214,6 +215,12 @@ class JobManager:
                 error=None,
             )
             self.ws.broadcast_threadsafe({"type": "job.completed", "jobId": job_id, "job": updated})
+            if updated and result.get("outputPath"):
+                notify_windows(
+                    "SaveKit · İndirme tamamlandı",
+                    str(updated.get("title") or Path(result["outputPath"]).name),
+                    file_path=Path(result["outputPath"]),
+                )
             logger.info("Job %s completed via %s -> %s", job_id, result.get("engine"), result.get("outputPath"))
         except DownloadCancelledError as exc:
             updated = self.db.update_job(job_id, status="cancelled", stage="cancelled", error=str(exc))

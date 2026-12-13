@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 import logging
+import os
 import shutil
 import time
 from contextlib import asynccontextmanager
@@ -11,9 +12,11 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
+from .autostart import is_autostart_enabled, set_autostart
 from .config import ServiceConfig, UserSettings
 from .cookies import EphemeralCookieVault
 from .db import Database
@@ -23,7 +26,9 @@ from .engines.ytdlp_engine import AuthRequiredError
 from .jobs import JobManager
 from .logging_setup import setup_logging
 from .models import CookieUploadRequest, DownloadRequest, InfoRequest, OpenFolderRequest
+from .platform_health import PlatformHealthMonitor
 from .security import ALLOWED_ORIGIN_RE, PairingManager, require_token, validate_public_url
+from .updater import EngineUpdater
 from .ws import ConnectionManager
 
 logger = logging.getLogger("savekit.app")
@@ -77,6 +82,14 @@ class PermissionUpdateRequest(BaseModel):
     policy: str  # "always" | "deny"
 
 
+class UpdateRunRequest(BaseModel):
+    includeFfmpeg: bool = False
+
+
+class HealthRunRequest(BaseModel):
+    platforms: list[str] | None = None
+
+
 def create_app(config: ServiceConfig | None = None) -> FastAPI:
     svc_config = config or ServiceConfig()
     log_file = setup_logging(svc_config.logs_dir)
@@ -86,6 +99,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     ffmpeg = FFmpegManager(svc_config.engines_dir)
     router = EngineRouter(ffmpeg=ffmpeg)
     cookies = EphemeralCookieVault(temp_dir=svc_config.temp_dir)
+    updater = EngineUpdater(config=svc_config, ffmpeg=ffmpeg, ws=ws_manager)
+    health_monitor = PlatformHealthMonitor(router=router, db=db, ws=ws_manager)
     jobs = JobManager(
         config=svc_config,
         db=db,
@@ -93,14 +108,42 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         ffmpeg=ffmpeg,
         engine_runner=router.download,
         cookie_resolver=lambda ref: cookies.checkout_file(ref, consume=True),
+        auto_updater=updater.quick_auto_update_for_retry,
     )
     started_at = time.monotonic()
+
+    async def _background_scheduler() -> None:
+        # Delayed initial check so startup stays snappy
+        await asyncio.sleep(45)
+        while True:
+            try:
+                if updater.is_python_due(hours=12) or updater.is_ffmpeg_due(days=7):
+                    await asyncio.to_thread(
+                        updater.update_engines,
+                        include_ffmpeg=updater.is_ffmpeg_due(days=7),
+                    )
+                if not db.get_platform_health():
+                    await asyncio.to_thread(health_monitor.run_all)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Background scheduler tick error: %s", exc)
+            await asyncio.sleep(3600)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         ws_manager.bind_loop(asyncio.get_running_loop())
         logger.info("SaveKit service starting on %s:%s", svc_config.host, svc_config.port)
+        sched_task: asyncio.Task[None] | None = None
+        if os.environ.get("SAVEKIT_DISABLE_SCHEDULER") != "1":
+            sched_task = asyncio.create_task(_background_scheduler())
         yield
+        if sched_task:
+            sched_task.cancel()
+            try:
+                await sched_task
+            except asyncio.CancelledError:
+                pass
         jobs.shutdown()
         cookies.clear_all()
         logger.info("SaveKit service shutting down")
@@ -118,6 +161,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.ffmpeg = ffmpeg
     app.state.router = router
     app.state.cookies = cookies
+    app.state.updater = updater
+    app.state.health_monitor = health_monitor
     app.state.jobs = jobs
     app.state.log_file = log_file
     app.state.started_at = started_at
@@ -306,8 +351,45 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         body: UserSettings,
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
+        prev = db.get_settings()
         saved = db.save_settings(body)
-        return {"settings": saved.model_dump()}
+        autostart_msg = None
+        if prev.autoStart != saved.autoStart and os.environ.get("SAVEKIT_SKIP_OS_TASKS") != "1":
+            _, autostart_msg = set_autostart(saved.autoStart)
+        return {"settings": saved.model_dump(), "autostartMessage": autostart_msg}
+
+    @app.get("/api/updates/status")
+    async def get_updates_status(_: str = Depends(require_token)) -> dict[str, Any]:
+        return {
+            **updater.get_status(),
+            "autostartRegistered": is_autostart_enabled(),
+        }
+
+    @app.post("/api/updates/run")
+    async def post_updates_run(
+        body: UpdateRunRequest | None = None,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        include_ff = body.includeFfmpeg if body else False
+        return await asyncio.to_thread(updater.update_engines, include_ffmpeg=include_ff)
+
+    @app.post("/api/health/platforms/run")
+    async def post_platform_health_run(
+        body: HealthRunRequest | None = None,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        plats = body.platforms if body else None
+        return await asyncio.to_thread(health_monitor.run_all, plats)
+
+    @app.post("/api/queue/pause")
+    async def post_queue_pause(_: str = Depends(require_token)) -> dict[str, Any]:
+        jobs.pause_all()
+        return {"paused": True}
+
+    @app.post("/api/queue/resume")
+    async def post_queue_resume(_: str = Depends(require_token)) -> dict[str, Any]:
+        jobs.resume_all()
+        return {"paused": False}
 
     @app.post("/api/adapters/report")
     async def report_adapter(
