@@ -37,8 +37,21 @@ async function init() {
   const currentUrl = tab?.url || '';
   const currentHost = currentUrl.startsWith('http') ? new URL(currentUrl).hostname : '';
 
-  // Load local quick settings
-  const stored = await chrome.storage.local.get(['hoverButtonEnabled', 'hoverBlockedDomains', 'savekitToken']);
+  // Load local quick settings & SponsorBlock stats
+  const stored = await chrome.storage.local.get([
+    'hoverButtonEnabled',
+    'hoverBlockedDomains',
+    'savekitToken',
+    'sponsorblockStats',
+  ]);
+  const sbStatsEl = document.getElementById('sb-stats');
+  const sbStats = (stored.sponsorblockStats as { savedSeconds?: number; skippedCount?: number } | undefined) || {};
+  if (sbStatsEl) {
+    const secs = Math.round(sbStats.savedSeconds || 0);
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    sbStatsEl.textContent = mins > 0 ? `${mins} dk ${rem} sn (${sbStats.skippedCount || 0} atlama)` : `${secs} sn kazanıldı`;
+  }
   toggleHover.checked = stored.hoverButtonEnabled !== false;
   const blockedDomains = new Set<string>((stored.hoverBlockedDomains as string[]) || []);
   const updateBlockLabel = () => {

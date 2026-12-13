@@ -1,6 +1,7 @@
 import { REGISTERED_ADAPTERS } from '../adapters/registry';
 import { UniversalHoverController } from '../components/UniversalHover';
 import { AdapterRuntime, RuntimeBridge } from '../lib/adapterRuntime';
+import { YouTubeSponsorSkipper } from '../lib/sponsorblock';
 import { DownloadOptions, MediaInfo } from '../lib/types';
 
 function sendMsg<T>(payload: Record<string, unknown>): Promise<T> {
@@ -63,6 +64,11 @@ export default defineContentScript({
 
     const runtime = new AdapterRuntime(REGISTERED_ADAPTERS, bridge, enableUniversalHover);
     runtime.start();
+
+    if (location.hostname.includes('youtube.com')) {
+      const skipper = new YouTubeSponsorSkipper();
+      void skipper.start();
+    }
 
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg?.type === 'SAVEKIT_WS_EVENT' && msg.event) {
