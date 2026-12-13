@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -459,4 +460,31 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         except WebSocketDisconnect:
             ws_manager.disconnect(websocket)
 
+    # Serve built React dashboard when available
+    dashboard_dist = _find_dashboard_dist()
+    if dashboard_dist is not None:
+        assets_dir = dashboard_dist / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=assets_dir), name="dashboard-assets")
+
+        @app.get("/")
+        async def serve_dashboard_index():
+            return FileResponse(dashboard_dist / "index.html")
+
     return app
+
+
+def _find_dashboard_dist() -> Path | None:
+    env_dist = os.environ.get("SAVEKIT_DASHBOARD_DIR")
+    if env_dist:
+        p = Path(env_dist)
+        if (p / "index.html").exists():
+            return p
+    candidates = [
+        Path(__file__).resolve().parents[2] / "dashboard" / "dist",
+        Path(__file__).resolve().parent / "dashboard_dist",
+    ]
+    for c in candidates:
+        if (c / "index.html").exists():
+            return c
+    return None
