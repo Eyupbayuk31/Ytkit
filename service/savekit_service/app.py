@@ -16,8 +16,12 @@ from pydantic import BaseModel
 from . import __version__
 from .config import ServiceConfig, UserSettings
 from .db import Database
+from .engines.ffmpeg_manager import FFmpegManager
+from .engines.ytdlp_engine import AuthRequiredError, YtDlpEngine
+from .jobs import JobManager
 from .logging_setup import setup_logging
-from .security import ALLOWED_ORIGIN_RE, PairingManager, require_token
+from .models import DownloadRequest, InfoRequest, OpenFolderRequest
+from .security import ALLOWED_ORIGIN_RE, PairingManager, require_token, validate_public_url
 from .ws import ConnectionManager
 
 logger = logging.getLogger("savekit.app")
@@ -31,9 +35,9 @@ def _pkg_status(pkg_name: str) -> dict[str, Any]:
         return {"installed": False, "version": None}
 
 
-def detect_engines(config: ServiceConfig) -> dict[str, Any]:
-    ffmpeg_local = config.engines_dir / "ffmpeg" / "bin" / "ffmpeg.exe"
-    ffmpeg_path = str(ffmpeg_local) if ffmpeg_local.exists() else shutil.which("ffmpeg")
+def detect_engines(config: ServiceConfig, ffmpeg: FFmpegManager | None = None) -> dict[str, Any]:
+    fm = ffmpeg or FFmpegManager(config.engines_dir)
+    ffmpeg_path = fm.ffmpeg_path()
     deno_local = config.engines_dir / "deno" / "deno.exe"
     deno_pkg = _pkg_status("deno")
     deno_path = str(deno_local) if deno_local.exists() else shutil.which("deno")
@@ -50,8 +54,8 @@ def detect_engines(config: ServiceConfig) -> dict[str, Any]:
         },
         "ffmpeg": {
             "installed": bool(ffmpeg_path),
-            "version": None,
-            "path": ffmpeg_path,
+            "version": fm.get_version() if ffmpeg_path else None,
+            "path": str(ffmpeg_path) if ffmpeg_path else None,
         },
     }
 
@@ -73,6 +77,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     db = Database(svc_config.db_path)
     ws_manager = ConnectionManager()
     pairing = PairingManager()
+    ffmpeg = FFmpegManager(svc_config.engines_dir)
+    jobs = JobManager(config=svc_config, db=db, ws=ws_manager, ffmpeg=ffmpeg)
     started_at = time.monotonic()
 
     @asynccontextmanager
@@ -80,6 +86,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         ws_manager.bind_loop(asyncio.get_running_loop())
         logger.info("SaveKit service starting on %s:%s", svc_config.host, svc_config.port)
         yield
+        jobs.shutdown()
         logger.info("SaveKit service shutting down")
 
     app = FastAPI(
@@ -92,6 +99,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.db = db
     app.state.ws = ws_manager
     app.state.pairing = pairing
+    app.state.ffmpeg = ffmpeg
+    app.state.jobs = jobs
     app.state.log_file = log_file
     app.state.started_at = started_at
 
@@ -110,10 +119,104 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             "service": "savekit",
             "version": __version__,
             "uptimeSeconds": round(time.monotonic() - started_at, 2),
-            "engines": detect_engines(svc_config),
+            "engines": detect_engines(svc_config, ffmpeg),
             "platforms": db.get_platform_health(),
             "queue": db.get_queue_summary(),
         }
+
+    @app.post("/api/info")
+    async def post_info(
+        body: InfoRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            clean_url = validate_public_url(body.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        engine = YtDlpEngine(ffmpeg_location=ffmpeg.location_for_ytdlp())
+        try:
+            info = await asyncio.to_thread(engine.extract_info, clean_url)
+            return info.model_dump()
+        except AuthRequiredError as exc:
+            return {
+                "url": clean_url,
+                "platform": exc.domain,
+                "engine": engine.name,
+                "engineAttempts": [{"engine": engine.name, "ok": False, "error": str(exc)}],
+                "mediaType": "video",
+                "title": "Oturum Gerekli",
+                "requiresAuth": True,
+                "authReason": exc.reason,
+                "domain": exc.domain,
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    @app.post("/api/download", status_code=status.HTTP_202_ACCEPTED)
+    async def post_download(
+        body: DownloadRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            body.url = validate_public_url(body.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        job = jobs.enqueue(body)
+        return {"job": job}
+
+    @app.get("/api/jobs")
+    async def get_jobs(
+        status_filter: str | None = Query(default=None, alias="status"),
+        platform: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        items = db.list_jobs(status=status_filter, platform=platform, query=q, limit=limit)
+        return {"jobs": items, "queue": db.get_queue_summary()}
+
+    @app.post("/api/jobs/{job_id}/pause")
+    async def pause_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        job = jobs.pause(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/resume")
+    async def resume_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        job = jobs.resume(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    async def cancel_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        job = jobs.cancel(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+    async def retry_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        job = jobs.retry(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
+    @app.post("/api/open-folder")
+    async def post_open_folder(
+        body: OpenFolderRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            opened = jobs.open_folder(body.jobId)
+            return {"ok": True, "path": str(opened)}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     @app.post("/api/pair/code")
     async def create_pair_code(_: str = Depends(require_token)) -> dict[str, Any]:

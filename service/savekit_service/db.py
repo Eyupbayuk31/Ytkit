@@ -224,3 +224,144 @@ class Database:
             }
             for r in rows
         ]
+
+    def _row_to_job(self, row: sqlite3.Row) -> dict[str, Any]:
+        output_path = row["output_path"]
+        output_files = json.loads(row["output_files"]) if row["output_files"] else []
+        file_exists: bool | None = None
+        if row["status"] == "completed":
+            if output_path:
+                file_exists = Path(output_path).exists()
+            elif output_files:
+                file_exists = any(Path(f).exists() for f in output_files)
+        return {
+            "id": row["id"],
+            "url": row["url"],
+            "platform": row["platform"],
+            "title": row["title"],
+            "uploader": row["uploader"],
+            "mediaType": row["media_type"],
+            "engine": row["engine"],
+            "engineAttempts": json.loads(row["engine_attempts"]) if row["engine_attempts"] else [],
+            "status": row["status"],
+            "stage": row["stage"],
+            "progress": row["progress"],
+            "downloadedBytes": row["downloaded_bytes"],
+            "totalBytes": row["total_bytes"],
+            "speedBps": row["speed_bps"],
+            "etaSeconds": row["eta_seconds"],
+            "outputPath": output_path,
+            "outputFiles": output_files,
+            "fileExists": file_exists,
+            "options": json.loads(row["options_json"]) if row["options_json"] else {},
+            "error": row["error"],
+            "watermarkWarning": row["watermark_warning"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+            "completedAt": row["completed_at"],
+        }
+
+    def create_job(
+        self,
+        *,
+        job_id: str,
+        url: str,
+        platform: str,
+        title: str | None,
+        options: dict[str, Any],
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO jobs (
+                    id, url, platform, title, status, stage, progress,
+                    options_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'queued', 'queued', 0, ?, ?, ?)
+                """,
+                (job_id, url, platform, title, json.dumps(options, ensure_ascii=False), now, now),
+            )
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._row_to_job(row)
+
+    def update_job(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
+        column_map = {
+            "title": "title",
+            "uploader": "uploader",
+            "mediaType": "media_type",
+            "engine": "engine",
+            "engineAttempts": "engine_attempts",
+            "status": "status",
+            "stage": "stage",
+            "progress": "progress",
+            "downloadedBytes": "downloaded_bytes",
+            "totalBytes": "total_bytes",
+            "speedBps": "speed_bps",
+            "etaSeconds": "eta_seconds",
+            "outputPath": "output_path",
+            "outputFiles": "output_files",
+            "error": "error",
+            "watermarkWarning": "watermark_warning",
+            "completedAt": "completed_at",
+        }
+        sets: list[str] = ["updated_at = ?"]
+        vals: list[Any] = [utc_now_iso()]
+        for key, value in fields.items():
+            col = column_map.get(key)
+            if not col:
+                continue
+            if key in ("engineAttempts", "outputFiles") and not isinstance(value, str):
+                value = json.dumps(value, ensure_ascii=False)
+            sets.append(f"{col} = ?")
+            vals.append(value)
+        vals.append(job_id)
+
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", vals)
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._row_to_job(row) if row else None
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._row_to_job(row) if row else None
+
+    def list_jobs(
+        self,
+        *,
+        status: str | None = None,
+        platform: str | None = None,
+        query: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status and status != "all":
+            if status == "active":
+                clauses.append("status IN ('queued', 'downloading', 'processing', 'paused')")
+            else:
+                clauses.append("status = ?")
+                params.append(status)
+        if platform and platform != "all":
+            clauses.append("platform = ?")
+            params.append(platform)
+        if query:
+            clauses.append("(title LIKE ? OR url LIKE ? OR uploader LIKE ?)")
+            like = f"%{query}%"
+            params.extend([like, like, like])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM jobs {where} ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
+    def record_archive(self, platform: str, media_id: str, url: str, file_path: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO download_archive (platform, media_id, url, file_path, downloaded_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (platform, media_id, url, file_path, utc_now_iso()),
+            )

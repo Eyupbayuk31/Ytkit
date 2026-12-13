@@ -26,3 +26,7 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 
 ## ADR-007: Yönetim Paneli Tasarımı
 - **Karar:** React + Vite + Motion (`motion/react`). Sıcak nötr taş/kağıt tonları + tek derin mürekkep-yeşil/teal vurgu rengi, karakterli font çifti (`Instrument Serif` veya `Plus Jakarta Sans` + `JetBrains Mono`), sıfır emoji, sıfır neon/gradient, `prefers-reduced-motion` zorunlu.
+
+## ADR-008: Vimeo Oturumsuz Yedek Akış
+- **Durum:** Vimeo'nun `vimeo.com/<id>` web istemcisi anonim isteklerde oturum istemekte, ancak herkese açık videolar `player.vimeo.com/video/<id>` üzerinden çerezsiz çekilebilmektedir.
+- **Karar:** `vimeo.com/<id>` çerezsiz istekte `AuthRequiredError` aldığında motor otomatik olarak `player.vimeo.com/video/<id>` dener; o da reddedilirse kullanıcıdan çerez onayı ister.
