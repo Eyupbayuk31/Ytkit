@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SaveKit</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="head">
+        <div>
+          <h1 class="brand">SaveKit</h1>
+          <p class="status" id="status-line">Servis kontrol ediliyor…</p>
+        </div>
+        <button id="open-panel" class="ghost-btn" type="button">Panel</button>
+      </header>
+
+      <section id="pair-box" class="section hidden">
+        <label class="label" for="pair-code">Eşleştirme kodu (6 hane) veya token</label>
+        <div class="row">
+          <input id="pair-code" class="input" type="text" placeholder="123456" autocomplete="off" />
+          <button id="pair-submit" class="primary-btn" type="button">Eşleştir</button>
+        </div>
+        <p id="pair-msg" class="hint"></p>
+      </section>
+
+      <section class="section">
+        <button id="download-page" class="primary-btn full" type="button">Bu sayfadan indir</button>
+        <div id="page-result" class="page-result hidden"></div>
+      </section>
+
+      <section id="streams-sec" class="section hidden">
+        <div class="sec-head">
+          <span class="label">Tespit edilen akışlar</span>
+          <span id="streams-count" class="count">0</span>
+        </div>
+        <ul id="streams-list" class="list"></ul>
+      </section>
+
+      <section class="section">
+        <div class="sec-head">
+          <span class="label">Aktif indirmeler</span>
+          <span id="jobs-count" class="count">0</span>
+        </div>
+        <ul id="jobs-list" class="list"></ul>
+      </section>
+
+      <footer class="foot">
+        <label class="toggle">
+          <input id="toggle-hover" type="checkbox" checked />
+          <span>Video üzeri indir butonu</span>
+        </label>
+        <button id="toggle-site-block" class="link-btn" type="button">Bu sitede gizle</button>
+      </footer>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

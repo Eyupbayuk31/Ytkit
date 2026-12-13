@@ -1,0 +1,21 @@
+{
+  "name": "savekit-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "wxt prepare",
+    "dev": "wxt",
+    "build": "wxt build",
+    "build:firefox": "wxt build -b firefox",
+    "typecheck": "tsc --noEmit",
+    "test": "wxt prepare && vitest run"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.295",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5",
+    "wxt": "^0.19.28"
+  }
+}

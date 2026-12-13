@@ -1,0 +1,64 @@
+import { REGISTERED_ADAPTERS } from '../adapters/registry';
+import { AdapterRuntime, RuntimeBridge } from '../lib/adapterRuntime';
+import { DownloadOptions, MediaInfo } from '../lib/types';
+
+function sendMsg<T>(payload: Record<string, unknown>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage(payload, (resp) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      if (!resp?.ok) {
+        reject(new Error(resp?.error || 'SaveKit servisi yanıt vermedi.'));
+        return;
+      }
+      resolve(resp as T);
+    });
+  });
+}
+
+export default defineContentScript({
+  matches: ['http://*/*', 'https://*/*'],
+  runAt: 'document_idle',
+
+  main() {
+    const bridge: RuntimeBridge = {
+      async fetchInfo(url: string, hint?: string, cookiesRef?: string | null) {
+        const res = await sendMsg<{ data: MediaInfo }>({ type: 'SAVEKIT_INFO', url, hint, cookiesRef });
+        return res.data;
+      },
+      async requestCookieConsent(domain: string, choice: 'once' | 'always') {
+        const res = await sendMsg<{ cookiesRef: string | null }>({
+          type: 'SAVEKIT_COOKIE_CONSENT',
+          domain,
+          choice,
+        });
+        return res.cookiesRef;
+      },
+      async startDownload(url: string, options: DownloadOptions, items?: number[], cookiesRef?: string | null, preset?: string | null) {
+        const res = await sendMsg<{ jobId: string }>({
+          type: 'SAVEKIT_DOWNLOAD',
+          url,
+          options,
+          items,
+          cookiesRef,
+          preset,
+        });
+        return { jobId: res.jobId };
+      },
+      async reportBrokenAdapter(platform: string, url: string, reason: string) {
+        await sendMsg({ type: 'SAVEKIT_REPORT_ADAPTER', platform, url, reason }).catch(() => {});
+      },
+    };
+
+    const runtime = new AdapterRuntime(REGISTERED_ADAPTERS, bridge);
+    runtime.start();
+
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg?.type === 'SAVEKIT_WS_EVENT' && msg.event) {
+        runtime.handleJobEvent(msg.event);
+      }
+    });
+  },
+});
