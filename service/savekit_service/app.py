@@ -24,11 +24,14 @@ from .db import Database
 from .engines.ffmpeg_manager import FFmpegManager
 from .engines.router import EngineRouter
 from .engines.ytdlp_engine import AuthRequiredError
-from .jobs import JobManager
+from .jobs import JobManager, JobStateError
 from .logging_setup import setup_logging
+from . import onboarding as onboarding_mod
+from .onboarding import OnboardingState
+from .notifications import DownloadNotifier, ensure_icon, register_app_identity
 from .models import CookieUploadRequest, DownloadRequest, InfoRequest, OpenFolderRequest
 from .platform_health import PlatformHealthMonitor
-from .security import ALLOWED_ORIGIN_RE, PairingManager, require_token, validate_public_url
+from .security import ALLOWED_ORIGIN_RE, PairingManager, PairRequests, require_token, validate_public_url
 from .updater import EngineUpdater
 from .ws import ConnectionManager
 
@@ -72,6 +75,24 @@ class PairExchangeRequest(BaseModel):
     code: str
 
 
+class PairRequestBody(BaseModel):
+    browser: str | None = None
+
+
+class PairPollBody(BaseModel):
+    requestId: str
+    secret: str
+
+
+class ExtensionHelloRequest(BaseModel):
+    version: str | None = None
+    browser: str | None = None
+
+
+class OpenExtensionsRequest(BaseModel):
+    browser: str
+
+
 class AdapterReportRequest(BaseModel):
     platform: str
     status: str = "degraded"
@@ -97,11 +118,22 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     db = Database(svc_config.db_path)
     ws_manager = ConnectionManager()
     pairing = PairingManager()
+    pair_requests = PairRequests()
+    pair_changed = asyncio.Event()
+    onboarding = OnboardingState(db)
     ffmpeg = FFmpegManager(svc_config.engines_dir)
     router = EngineRouter(ffmpeg=ffmpeg)
     cookies = EphemeralCookieVault(temp_dir=svc_config.temp_dir)
     updater = EngineUpdater(config=svc_config, ffmpeg=ffmpeg, ws=ws_manager)
     health_monitor = PlatformHealthMonitor(router=router, db=db, ws=ws_manager)
+    # Panel sockets that report their window as focused: completed toasts are skipped while the
+    # user is looking at the panel (it shows its own in-app toast), failures/all-mode still show.
+    focused_panels: set[int] = set()
+    notifier = DownloadNotifier(
+        get_mode=lambda: db.get_settings().notifications,
+        get_download_root=lambda: Path(db.get_settings().downloadDir),
+        is_panel_focused=lambda: bool(focused_panels),
+    )
     jobs = JobManager(
         config=svc_config,
         db=db,
@@ -110,10 +142,23 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         engine_runner=router.download,
         cookie_resolver=lambda ref: cookies.checkout_file(ref, consume=True),
         auto_updater=updater.quick_auto_update_for_retry,
+        notifier=notifier,
     )
     started_at = time.monotonic()
 
     async def _background_scheduler() -> None:
+        # ffmpeg is required for merged video+audio and MP3 conversion: on a fresh install fetch it
+        # right away instead of letting the first downloads fail during the startup delay.
+        if not updater.ffmpeg.ffmpeg_path():
+            await asyncio.sleep(2)
+            onboarding.ffmpeg_installing = True
+            try:
+                await asyncio.to_thread(updater.ffmpeg.ensure_installed)
+            except Exception as exc:
+                logger.warning("Initial ffmpeg install failed: %s", exc)
+            finally:
+                onboarding.ffmpeg_installing = False
+                await ws_manager.broadcast({"type": "onboarding.updated"})
         # Delayed initial check so startup stays snappy
         await asyncio.sleep(45)
         while True:
@@ -135,6 +180,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         ws_manager.bind_loop(asyncio.get_running_loop())
         logger.info("SaveKit service starting on %s:%s", svc_config.host, svc_config.port)
+        if os.environ.get("SAVEKIT_NO_NOTIFY") != "1":
+            await asyncio.to_thread(lambda: register_app_identity(ensure_icon(svc_config.data_dir)))
         sched_task: asyncio.Task[None] | None = None
         if os.environ.get("SAVEKIT_DISABLE_SCHEDULER") != "1":
             sched_task = asyncio.create_task(_background_scheduler())
@@ -159,6 +206,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.db = db
     app.state.ws = ws_manager
     app.state.pairing = pairing
+    app.state.onboarding = onboarding
     app.state.ffmpeg = ffmpeg
     app.state.router = router
     app.state.cookies = cookies
@@ -174,6 +222,10 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-SaveKit-Token"],
+        # Chrome asks extensions/pages before they reach 127.0.0.1 (Private Network Access preflight).
+        # Starlette rejects that by default, so the extension saw "Failed to fetch". Origins are still
+        # limited to ALLOWED_ORIGIN_RE.
+        allow_private_network=True,
     )
 
     @app.get("/api/health")
@@ -285,21 +337,30 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
 
     @app.post("/api/jobs/{job_id}/pause")
     async def pause_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
-        job = jobs.pause(job_id)
+        try:
+            job = jobs.pause(job_id)
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if not job:
             raise HTTPException(status_code=404, detail="İş bulunamadı.")
         return {"job": job}
 
     @app.post("/api/jobs/{job_id}/resume")
     async def resume_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
-        job = jobs.resume(job_id)
+        try:
+            job = jobs.resume(job_id)
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if not job:
             raise HTTPException(status_code=404, detail="İş bulunamadı.")
         return {"job": job}
 
     @app.post("/api/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
-        job = jobs.cancel(job_id)
+        try:
+            job = jobs.cancel(job_id)
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         if not job:
             raise HTTPException(status_code=404, detail="İş bulunamadı.")
         return {"job": job}
@@ -313,7 +374,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
 
     @app.delete("/api/jobs/{job_id}")
     async def delete_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
-        deleted = db.delete_job(job_id)
+        deleted = jobs.delete(job_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="İş bulunamadı.")
         return {"ok": True}
@@ -349,6 +410,16 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
+    @app.post("/api/open-file")
+    async def post_open_file(body: OpenFolderRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        try:
+            opened = await asyncio.to_thread(jobs.open_file, body.jobId)
+            return {"ok": True, "path": str(opened)}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     @app.post("/api/pair/code")
     async def create_pair_code(_: str = Depends(require_token)) -> dict[str, Any]:
         code, expires_at = pairing.create_code()
@@ -361,7 +432,160 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Eşleştirme kodu geçersiz veya süresi dolmuş.",
             )
+        await _paired()
         return {"token": svc_config.token}
+
+    def _extension_origin(request: Request) -> str:
+        origin = request.headers.get("origin", "")
+        if not origin.startswith(("chrome-extension://", "moz-extension://")) or not ALLOWED_ORIGIN_RE.match(origin):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Yalnızca tarayıcı eklentisi.")
+        return origin
+
+    def _signal_pair_change() -> None:
+        pair_changed.set()
+        pair_changed.clear()
+
+    async def _paired() -> None:
+        onboarding.mark_paired()
+        await ws_manager.broadcast({"type": "onboarding.updated", "paired": True})
+
+    @app.post("/api/pair/request")
+    async def pair_request(body: PairRequestBody, request: Request) -> dict[str, Any]:
+        """No token (the extension has none yet). Grants nothing by itself: the user approves in the panel."""
+        origin = _extension_origin(request)
+        rid, secret = pair_requests.create(origin, body.browser)
+        await ws_manager.broadcast({"type": "pair.requests", "requests": pair_requests.pending()})
+        return {"requestId": rid, "secret": secret}
+
+    @app.post("/api/pair/poll")
+    async def pair_poll(body: PairPollBody, request: Request) -> dict[str, Any]:
+        """Long-poll (up to ~20 s) so the extension hears the approval almost at once."""
+        _extension_origin(request)
+        deadline = time.monotonic() + 20
+        while True:
+            state = pair_requests.poll(body.requestId, body.secret)
+            if state == "approved":
+                return {"status": "approved", "token": svc_config.token}
+            if state != "pending" or time.monotonic() >= deadline:
+                return {"status": state}
+            try:
+                await asyncio.wait_for(pair_changed.wait(), timeout=max(0.1, deadline - time.monotonic()))
+            except asyncio.TimeoutError:
+                pass
+
+    last_panel_open = [0.0]
+
+    @app.post("/api/extension/open-panel")
+    async def extension_open_panel(request: Request) -> dict[str, Any]:
+        """Lets the (possibly unpaired) extension bring up the panel window to approve it. The URL with
+        the token goes to the local browser process only, never back to the caller."""
+        _extension_origin(request)
+        now = time.monotonic()
+        if now - last_panel_open[0] < 3:
+            return {"ok": True, "mode": "throttled"}
+        last_panel_open[0] = now
+        from .panel_window import open_panel_window
+
+        url = f"http://127.0.0.1:{svc_config.port}/?token={svc_config.token}"
+        mode = await asyncio.to_thread(open_panel_window, url, svc_config.data_dir)
+        return {"ok": True, "mode": mode}
+
+    @app.get("/api/pair/requests")
+    async def pair_requests_list(_: str = Depends(require_token)) -> dict[str, Any]:
+        return {"requests": pair_requests.pending()}
+
+    @app.post("/api/pair/requests/{request_id}/{decision}")
+    async def pair_request_decide(request_id: str, decision: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        if decision not in ("approve", "deny"):
+            raise HTTPException(status_code=404, detail="Bilinmeyen işlem.")
+        if not pair_requests.decide(request_id, decision == "approve"):
+            raise HTTPException(status_code=404, detail="Bu bağlantı isteği artık geçerli değil.")
+        _signal_pair_change()
+        await ws_manager.broadcast({"type": "pair.requests", "requests": pair_requests.pending()})
+        if decision == "approve":
+            await _paired()
+        return {"ok": True}
+
+    # ── First-run setup wizard ─────────────────────────────────────────────
+    @app.post("/api/extension/hello")
+    async def extension_hello(body: ExtensionHelloRequest, request: Request) -> dict[str, Any]:
+        """Unauthenticated on purpose (an unpaired extension has no token): it only records
+        that an extension is installed; it returns nothing sensitive and changes no setting."""
+        origin = request.headers.get("origin", "")
+        if origin and not origin.startswith(("chrome-extension://", "moz-extension://")):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Yalnızca tarayıcı eklentisi.")
+        if onboarding.mark_extension_seen((body.version or "")[:32] or None, body.browser):
+            await ws_manager.broadcast({"type": "onboarding.updated", "extension": True})
+        return {"ok": True}
+
+    @app.get("/api/onboarding/status")
+    async def onboarding_status(_: str = Depends(require_token)) -> dict[str, Any]:
+        ext_dir = onboarding_mod.find_extension_dir()
+        state = onboarding.snapshot()
+        return {
+            "engines": detect_engines(svc_config, ffmpeg),
+            "ffmpegInstalling": onboarding.ffmpeg_installing,
+            "extensionDir": str(ext_dir) if ext_dir else None,
+            "browsers": await asyncio.to_thread(onboarding_mod.detect_browsers),
+            "extensionSeenAt": state.get("extensionSeenAt"),
+            "extensionVersion": state.get("extensionVersion"),
+            "pairedAt": state.get("pairedAt"),
+            "completedAt": state.get("completedAt"),
+            "completedDownloads": db.get_queue_summary().get("completed", 0),
+        }
+
+    @app.post("/api/onboarding/open-extensions")
+    async def onboarding_open_extensions(body: OpenExtensionsRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        try:
+            url = await asyncio.to_thread(onboarding_mod.open_extensions_page, body.browser)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail="Bilinmeyen tarayıcı.") from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Tarayıcı açılamadı: {exc}") from exc
+        return {"ok": True, "url": url}
+
+    @app.post("/api/onboarding/reveal-extension")
+    async def onboarding_reveal_extension(_: str = Depends(require_token)) -> dict[str, Any]:
+        ext_dir = onboarding_mod.find_extension_dir()
+        if ext_dir is None:
+            raise HTTPException(status_code=404, detail="Derlenmiş eklenti klasörü bulunamadı.")
+        try:
+            await asyncio.to_thread(onboarding_mod.reveal_folder, ext_dir)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Klasör açılamadı: {exc}") from exc
+        return {"ok": True, "path": str(ext_dir)}
+
+    @app.post("/api/onboarding/install-ffmpeg")
+    async def onboarding_install_ffmpeg(_: str = Depends(require_token)) -> dict[str, Any]:
+        """Starts the portable ffmpeg download in the background; the wizard follows it via status."""
+        if ffmpeg.ffmpeg_path():
+            return {"ok": True, "installing": False}
+        if not onboarding.ffmpeg_installing:
+            onboarding.ffmpeg_installing = True
+
+            async def _install() -> None:
+                try:
+                    await asyncio.to_thread(ffmpeg.ensure_installed)
+                except Exception as exc:
+                    logger.warning("ffmpeg install from setup wizard failed: %s", exc)
+                finally:
+                    onboarding.ffmpeg_installing = False
+                    await ws_manager.broadcast({"type": "onboarding.updated"})
+
+            app.state.ffmpeg_install_task = asyncio.create_task(_install())
+        return {"ok": True, "installing": True}
+
+    @app.post("/api/notifications/test")
+    async def notifications_test(_: str = Depends(require_token)) -> dict[str, Any]:
+        await asyncio.to_thread(notifier.test)
+        return {"ok": True}
+
+    @app.post("/api/onboarding/complete")
+    async def onboarding_complete(_: str = Depends(require_token)) -> dict[str, Any]:
+        onboarding.mark_completed()
+        return {"ok": True}
 
     @app.get("/api/settings")
     async def get_settings(_: str = Depends(require_token)) -> dict[str, Any]:
@@ -457,8 +681,14 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 msg = await websocket.receive_text()
                 if msg == "ping":
                     await websocket.send_json({"type": "pong"})
+                elif msg == "focus":
+                    focused_panels.add(id(websocket))
+                elif msg == "blur":
+                    focused_panels.discard(id(websocket))
         except WebSocketDisconnect:
             ws_manager.disconnect(websocket)
+        finally:
+            focused_panels.discard(id(websocket))
 
     # Serve built React dashboard when available
     dashboard_dist = _find_dashboard_dist()
@@ -470,6 +700,13 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         @app.get("/")
         async def serve_dashboard_index():
             return FileResponse(dashboard_dist / "index.html")
+
+        favicon = dashboard_dist / "favicon.svg"
+        if favicon.exists():
+
+            @app.get("/favicon.svg", include_in_schema=False)
+            async def serve_favicon():
+                return FileResponse(favicon, media_type="image/svg+xml")
 
     onboarding_file = Path(__file__).resolve().parents[2] / "installer" / "first_run.html"
     if onboarding_file.exists():

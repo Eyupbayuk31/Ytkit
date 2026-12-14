@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
@@ -6,6 +6,8 @@ import {
   FileText,
   FolderOpen,
   History,
+  Image as ImageIcon,
+  ListChecks,
   Pause,
   Play,
   RefreshCw,
@@ -18,9 +20,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ApiError,
   AdapterReport,
   HealthResponse,
   JobRecord,
+  OnboardingStatus,
+  PairRequest,
   SitePermission,
   UpdatesStatus,
   UserSettings,
@@ -30,13 +35,60 @@ import {
   formatBytes,
   formatEta,
   formatSpeed,
+  isHttpUrl,
   saveToken,
+  STATUS_LABELS,
 } from './api';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
+import { AnimatedNumber, DoneCheck, EASE_OUT, pageProps, rowVariants } from './components/motionKit';
+import { PasteComposer } from './components/PasteComposer';
+import { SetupWizard } from './components/SetupWizard';
+import { CopyCodeButton, PairApproval } from './components/PairApproval';
+import { EmptyQueue } from './components/EmptyQueue';
+import { pulseBackdrop, pulseFrom } from './components/backdropBus';
+import { QueueRail, platformName } from './components/QueueRail';
+import { StatsStrip } from './components/StatsStrip';
+import { ToastStack, useToasts, type ToastKind } from './components/Toasts';
+import { Segmented, Switch } from './components/ui';
 
 type PageKey = 'queue' | 'history' | 'platforms' | 'settings' | 'system' | 'logs';
 
-const EASE_OUT: [number, number, number, number] = [0.23, 1, 0.32, 1];
+const ACTIVE_STATUSES = ['queued', 'downloading', 'processing', 'paused'];
+/** How long a just-finished job stays in the queue showing its drawn check mark. */
+const DONE_LINGER_MS = 2600;
+
+type HistoryStatus = 'all' | 'completed' | 'failed';
+
+/** Relative day bucket used to group the history list. */
+function dayGroup(iso: string | null | undefined): string {
+  if (!iso) return 'Tarihsiz';
+  const d = new Date(iso);
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((start(new Date()) - start(d)) / 86_400_000);
+  if (days <= 0) return 'Bugün';
+  if (days === 1) return 'Dün';
+  if (days < 7) return 'Bu hafta';
+  const now = new Date();
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) return 'Bu ay';
+  return d.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+}
+
+const PRESET_MODES = [
+  { value: 'video', label: 'Video' },
+  { value: 'audio', label: 'Ses' },
+  { value: 'image', label: 'Görsel' },
+  { value: 'best', label: 'Otomatik' },
+];
+const PRESET_QUALITIES = ['best', '2160p', '1440p', '1080p', '720p', '480p'];
+const PRESET_AUDIO = [
+  { value: 'mp3:320', label: 'MP3 320' },
+  { value: 'mp3:192', label: 'MP3 192' },
+  { value: 'mp3:128', label: 'MP3 128' },
+  { value: 'm4a:256', label: 'M4A' },
+  { value: 'opus:160', label: 'Opus' },
+  { value: 'flac:320', label: 'FLAC' },
+  { value: 'wav:320', label: 'WAV' },
+];
 
 const SPONSOR_CATEGORIES: Array<{ key: string; label: string }> = [
   { key: 'sponsor', label: 'Sponsor' },
@@ -49,15 +101,6 @@ const SPONSOR_CATEGORIES: Array<{ key: string; label: string }> = [
   { key: 'music_offtopic', label: 'Müzik dışı bölüm' },
 ];
 
-const STATUS_LABELS: Record<string, string> = {
-  queued: 'Kuyrukta',
-  downloading: 'İndiriliyor',
-  processing: 'İşleniyor',
-  paused: 'Duraklatıldı',
-  completed: 'Tamamlandı',
-  failed: 'Başarısız',
-  cancelled: 'İptal edildi',
-};
 
 export function App() {
   const reduceMotion = useReducedMotion();
@@ -70,6 +113,8 @@ export function App() {
   const [tokenInput, setTokenInput] = useState('');
   const [page, setPage] = useState<PageKey>('queue');
   const [wsConnected, setWsConnected] = useState(false);
+  // The local service stopped (tray "Çıkış", crash): the panel window may still be open.
+  const [serviceDown, setServiceDown] = useState(false);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
@@ -80,16 +125,22 @@ export function App() {
   const [logs, setLogs] = useState<string[]>([]);
   const [archiveCount, setArchiveCount] = useState<number>(0);
 
-  // Queue paste form
-  const [pasteUrl, setPasteUrl] = useState('');
-  const [pasteMode, setPasteMode] = useState<'video' | 'audio' | 'image' | 'best'>('video');
-  const [pasteQuality, setPasteQuality] = useState('1080p');
-  const [notice, setNotice] = useState<string | null>(null);
+  // Paste composer: a URL pasted anywhere on the page, and "/" focus requests
+  const [pendingUrl, setPendingUrl] = useState<string | null>(null);
+  const [focusSignal, setFocusSignal] = useState(0);
   const [pairCode, setPairCode] = useState<string | null>(null);
+  const [pairRequests, setPairRequests] = useState<PairRequest[]>([]);
+  const { toasts, push: toast, dismiss: dismissToast } = useToasts();
+
+  // First-run setup wizard
+  const [setupStatus, setSetupStatus] = useState<OnboardingStatus | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const wizardAutoChecked = useRef(false);
 
   // History filters
   const [historySearch, setHistorySearch] = useState('');
   const [historyPlatform, setHistoryPlatform] = useState('all');
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>('all');
 
   // Async action flags
   const [busyHealthProbe, setBusyHealthProbe] = useState(false);
@@ -101,19 +152,52 @@ export function App() {
     localStorage.setItem('savekit_theme', theme);
   }, [theme]);
 
-  const showNotice = useCallback((msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => setNotice((prev) => (prev === msg ? null : prev)), 4000);
+  const showNotice = useCallback((msg: string, kind: ToastKind = 'info') => toast({ kind, title: msg }), [toast]);
+  const showError = useCallback(
+    (title: string, err: unknown) => toast({ kind: 'err', title, body: err instanceof Error ? err.message : undefined }),
+    [toast],
+  );
+
+  // "/" focuses the link box; pasting a link anywhere (outside a text field) opens it in the composer.
+  useEffect(() => {
+    const editable = (t: EventTarget | null) =>
+      t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || editable(e.target)) return;
+      e.preventDefault();
+      setPage('queue');
+      setFocusSignal((n) => n + 1);
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (editable(e.target)) return;
+      const text = e.clipboardData?.getData('text') ?? '';
+      if (!isHttpUrl(text)) return;
+      e.preventDefault();
+      setPage('queue');
+      setPendingUrl(text.trim());
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('paste', onPaste);
+    };
   }, []);
 
   const refreshAll = useCallback(async () => {
     try {
       const h = await fetch('/api/health').then((r) => r.json() as Promise<HealthResponse>);
       setHealth(h);
+      setServiceDown(false);
     } catch {
       setHealth(null);
+      setServiceDown(true);
     }
     if (!token) return;
+
+    apiRequest<{ requests: PairRequest[] }>('/api/pair/requests')
+      .then((r) => setPairRequests(r.requests))
+      .catch(() => {});
 
     try {
       const [jobsRes, setRes, updRes, archRes] = await Promise.all([
@@ -129,12 +213,41 @@ export function App() {
       setUpdates(updRes);
       setArchiveCount(archRes.count);
     } catch (err) {
-      if (err instanceof Error && err.message.includes('401')) {
+      if (err instanceof ApiError && err.status === 401) {
         setToken('');
         saveToken('');
       }
     }
   }, [token]);
+
+  const refreshSetup = useCallback(async () => {
+    if (!token) return;
+    try {
+      setSetupStatus(await apiRequest<OnboardingStatus>('/api/onboarding/status'));
+    } catch {
+      // older service without the wizard endpoints: leave it hidden
+    }
+  }, [token]);
+
+  // Open the wizard by itself on first run (until it is finished or put off with "Sonra").
+  useEffect(() => {
+    if (!token || wizardAutoChecked.current) return;
+    wizardAutoChecked.current = true;
+    void (async () => {
+      try {
+        const st = await apiRequest<OnboardingStatus>('/api/onboarding/status');
+        setSetupStatus(st);
+        if (!st.completedAt && localStorage.getItem('savekit_setup_later') !== '1') setWizardOpen(true);
+      } catch {
+        // ignore
+      }
+    })();
+  }, [token]);
+
+  const closeWizard = useCallback(() => {
+    localStorage.setItem('savekit_setup_later', '1');
+    setWizardOpen(false);
+  }, []);
 
   const refreshLogs = useCallback(async () => {
     if (!token) return;
@@ -149,6 +262,26 @@ export function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  // While the socket is down, probe the service every few seconds; reload data once it is back.
+  useEffect(() => {
+    if (wsConnected) {
+      setServiceDown(false);
+      return;
+    }
+    const t = window.setInterval(async () => {
+      try {
+        const r = await fetch('/api/health', { cache: 'no-store' });
+        if (r.ok) {
+          setServiceDown(false);
+          void refreshAll();
+        } else setServiceDown(true);
+      } catch {
+        setServiceDown(true);
+      }
+    }, 3000);
+    return () => window.clearInterval(t);
+  }, [wsConnected, refreshAll]);
 
   useEffect(() => {
     if (page === 'logs') void refreshLogs();
@@ -189,22 +322,65 @@ export function App() {
         ) {
           const updated = ev.job as JobRecord;
           setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+        } else if (type === 'onboarding.updated') {
+          void refreshSetup();
+        } else if (type === 'pair.requests') {
+          setPairRequests(Array.isArray(ev.requests) ? (ev.requests as PairRequest[]) : []);
         } else if (type === 'health.updated' || type === 'update.status' || type === 'adapter.warning') {
           void refreshAll();
         }
       },
       setWsConnected,
     );
-  }, [token, refreshAll]);
+  }, [token, refreshAll, refreshSetup]);
 
-  const activeJobs = useMemo(
-    () => jobs.filter((j) => ['queued', 'downloading', 'processing', 'paused'].includes(j.status)),
-    [jobs],
+  const activeJobs = useMemo(() => jobs.filter((j) => ACTIVE_STATUSES.includes(j.status)), [jobs]);
+
+  // Jobs that just went from active to completed linger briefly in the queue with a check mark.
+  const prevStatusRef = useRef<Record<string, string>>({});
+  const [justCompleted, setJustCompleted] = useState<string[]>([]);
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    const wasActive = (j: JobRecord) => Boolean(prev[j.id]) && ACTIVE_STATUSES.includes(prev[j.id]);
+    const finishedJobs = jobs.filter((j) => j.status === 'completed' && wasActive(j));
+    const failedJobs = jobs.filter((j) => j.status === 'failed' && wasActive(j));
+    prevStatusRef.current = Object.fromEntries(jobs.map((j) => [j.id, j.status]));
+    failedJobs.forEach((j) =>
+      toast({
+        kind: 'err',
+        title: 'İndirme başarısız',
+        body: j.title || j.url,
+        action: { label: 'Tekrar dene', onClick: () => void handleJobAction(j.id, 'retry') },
+      }),
+    );
+    finishedJobs.forEach((j) =>
+      toast({
+        kind: 'ok',
+        title: 'İndirme tamamlandı',
+        body: [j.title || j.url, [platformName(j.platform), j.totalBytes ? formatBytes(j.totalBytes) : null].filter(Boolean).join(' · ')]
+          .filter(Boolean)
+          .join(' — '),
+        action: { label: playLabel(j.mediaType), onClick: () => void handleOpenFile(j.id) },
+      }),
+    );
+    if (finishedJobs.length) pulseFrom('done', page === 'queue' ? '.job-list' : '.main');
+    else if (failedJobs.length) pulseFrom('fail', page === 'queue' ? '.job-list' : '.main');
+    const finished = finishedJobs.map((j) => j.id);
+    if (finished.length === 0) return;
+    setJustCompleted((ids) => [...ids, ...finished]);
+    window.setTimeout(() => setJustCompleted((ids) => ids.filter((id) => !finished.includes(id))), DONE_LINGER_MS);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobs]);
+
+  const queueJobs = useMemo(
+    () => jobs.filter((j) => ACTIVE_STATUSES.includes(j.status) || justCompleted.includes(j.id)),
+    [jobs, justCompleted],
   );
 
   const historyJobs = useMemo(() => {
     return jobs
       .filter((j) => ['completed', 'failed', 'cancelled'].includes(j.status))
+      .filter((j) => (historyStatus === 'all' ? true : historyStatus === 'completed' ? j.status === 'completed' : j.status !== 'completed'))
       .filter((j) => (historyPlatform === 'all' ? true : j.platform === historyPlatform))
       .filter((j) => {
         const q = historySearch.trim().toLowerCase();
@@ -215,7 +391,46 @@ export function App() {
           (j.uploader || '').toLowerCase().includes(q)
         );
       });
-  }, [jobs, historyPlatform, historySearch]);
+  }, [jobs, historyPlatform, historySearch, historyStatus]);
+
+  const historyGroups = useMemo(() => {
+    const sorted = [...historyJobs].sort(
+      (a, b) => new Date(b.completedAt || b.updatedAt).getTime() - new Date(a.completedAt || a.updatedAt).getTime(),
+    );
+    const groups: Array<{ label: string; jobs: JobRecord[] }> = [];
+    for (const job of sorted) {
+      const label = dayGroup(job.completedAt || job.updatedAt);
+      const last = groups[groups.length - 1];
+      if (last && last.label === label) last.jobs.push(job);
+      else groups.push({ label, jobs: [job] });
+    }
+    return groups;
+  }, [historyJobs]);
+
+  const historyCounts = useMemo(() => {
+    const finished = jobs.filter((j) => ['completed', 'failed', 'cancelled'].includes(j.status));
+    return {
+      all: finished.length,
+      completed: finished.filter((j) => j.status === 'completed').length,
+      failed: finished.filter((j) => j.status !== 'completed').length,
+    };
+  }, [jobs]);
+
+  const handleRetryFailed = async () => {
+    const failed = jobs.filter((j) => j.status === 'failed');
+    const results = await Promise.allSettled(failed.map((j) => apiRequest(`/api/jobs/${j.id}/retry`, { method: 'POST' })));
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    showNotice(`${ok} indirme yeniden kuyruğa alındı.`, ok === failed.length ? 'ok' : 'err');
+    void refreshAll();
+  };
+
+  const updatePreset = (platform: string, patch: Record<string, unknown>) => {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      presets: { ...settings.presets, [platform]: { ...(settings.presets[platform] || {}), ...patch } },
+    });
+  };
 
   const knownPlatforms = useMemo(() => {
     const set = new Set<string>(Object.keys(health?.platforms || {}));
@@ -223,36 +438,20 @@ export function App() {
     return Array.from(set).sort();
   }, [health, jobs]);
 
-  const handleStartDownload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = pasteUrl.trim();
-    if (!cleaned) return;
-    try {
-      await apiRequest('/api/download', {
-        method: 'POST',
-        body: JSON.stringify({
-          url: cleaned,
-          options: {
-            mode: pasteMode,
-            quality: pasteQuality,
-            audioFormat: 'mp3',
-            audioBitrate: 320,
-          },
-        }),
-      });
-      setPasteUrl('');
-      showNotice('İndirme kuyruğa eklendi.');
-    } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'İndirme başlatılamadı.');
-    }
-  };
-
   const handleJobAction = async (jobId: string, action: 'pause' | 'resume' | 'cancel' | 'retry') => {
     try {
       await apiRequest(`/api/jobs/${jobId}/${action}`, { method: 'POST' });
       void refreshAll();
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'İşlem başarısız.');
+      showError('İşlem başarısız.', err);
+    }
+  };
+
+  const handleOpenFile = async (jobId: string) => {
+    try {
+      await apiRequest('/api/open-file', { method: 'POST', body: JSON.stringify({ jobId }) });
+    } catch (err) {
+      showError('Dosya açılamadı.', err);
     }
   };
 
@@ -260,7 +459,7 @@ export function App() {
     try {
       await apiRequest('/api/open-folder', { method: 'POST', body: JSON.stringify({ jobId }) });
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Klasör açılamadı.');
+      showError('Klasör açılamadı.', err);
     }
   };
 
@@ -269,7 +468,7 @@ export function App() {
       await apiRequest(`/api/jobs/${jobId}`, { method: 'DELETE' });
       setJobs((prev) => prev.filter((j) => j.id !== jobId));
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Kayıt silinemedi.');
+      showError('Kayıt silinemedi.', err);
     }
   };
 
@@ -278,9 +477,9 @@ export function App() {
     try {
       await apiRequest('/api/health/platforms/run', { method: 'POST', body: JSON.stringify({}) });
       await refreshAll();
-      showNotice('Platform sağlık testi tamamlandı.');
+      showNotice('Platform sağlık testi tamamlandı.', 'ok');
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Sağlık testi başarısız.');
+      showError('Sağlık testi başarısız.', err);
     } finally {
       setBusyHealthProbe(false);
     }
@@ -298,14 +497,31 @@ export function App() {
     setSavingSettings(true);
     try {
       await apiRequest('/api/settings', { method: 'PUT', body: JSON.stringify(settings) });
-      showNotice('Ayarlar kaydedildi.');
+      showNotice('Ayarlar kaydedildi.', 'ok');
       await refreshAll();
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Ayarlar kaydedilemedi.');
+      showError('Ayarlar kaydedilemedi.', err);
     } finally {
       setSavingSettings(false);
     }
   };
+
+  const decidePair = useCallback(
+    async (id: string, approve: boolean) => {
+      try {
+        await apiRequest(`/api/pair/requests/${encodeURIComponent(id)}/${approve ? 'approve' : 'deny'}`, { method: 'POST' });
+        setPairRequests((prev) => prev.filter((r) => r.id !== id));
+        toast(approve ? { kind: 'ok', title: 'Eklenti bağlandı', body: 'Sitelerdeki SaveKit butonları artık çalışır.' } : { title: 'Bağlantı isteği reddedildi' });
+        void refreshSetup();
+      } catch (err) {
+        toast({ kind: 'err', title: 'İşlem yapılamadı', body: err instanceof Error ? err.message : String(err) });
+        apiRequest<{ requests: PairRequest[] }>('/api/pair/requests')
+          .then((r) => setPairRequests(r.requests))
+          .catch(() => {});
+      }
+    },
+    [toast, refreshSetup],
+  );
 
   const handleCreatePairCode = async () => {
     const res = await apiRequest<{ code: string }>('/api/pair/code', { method: 'POST' });
@@ -320,8 +536,8 @@ export function App() {
         body: JSON.stringify({ includeFfmpeg }),
       });
       await refreshAll();
-      if (res.ok) showNotice('Motorlar başarıyla güncellendi ve smoke testten geçti.');
-      else showNotice(res.rolledBack ? `Smoke test başarısız, yedekten geri alındı: ${res.error}` : `Hata: ${res.error}`);
+      if (res.ok) showNotice('Motorlar güncellendi ve smoke testten geçti.', 'ok');
+      else showNotice(res.rolledBack ? `Smoke test başarısız, yedekten geri alındı: ${res.error}` : `Hata: ${res.error}`, 'err');
     } finally {
       setBusyUpdate(false);
     }
@@ -336,13 +552,12 @@ export function App() {
     { key: 'logs', label: 'Loglar', icon: FileText },
   ];
 
-  const enterProps = reduceMotion
-    ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: 0.14 } }
-    : { initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.22, ease: EASE_OUT } };
+  const enterProps = pageProps(reduceMotion);
+  const rows = rowVariants(reduceMotion);
 
   return (
     <>
-      <AmbientBackdrop />
+      <AmbientBackdrop activity={activeJobs.length} />
       <div className="shell">
         <aside className="sidebar">
           <div>
@@ -363,13 +578,39 @@ export function App() {
                     type="button"
                     className="nav-btn"
                     aria-current={page === item.key ? 'page' : undefined}
-                    onClick={() => setPage(item.key)}
+                    onClick={(e) => {
+                      if (item.key !== page) {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        pulseBackdrop('page', r.right, r.top + r.height / 2);
+                      }
+                      setPage(item.key);
+                    }}
                   >
+                    {page === item.key ? (
+                      <motion.span
+                        layoutId="nav-active"
+                        className="nav-active-bg"
+                        transition={reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 46 }}
+                      />
+                    ) : null}
                     <span className="nav-btn-left">
                       <Icon size={16} strokeWidth={1.75} />
                       <span>{item.label}</span>
                     </span>
-                    {item.badge ? <span className="nav-badge">{item.badge}</span> : null}
+                    <AnimatePresence initial={false}>
+                      {item.badge ? (
+                        <motion.span
+                          key="badge"
+                          className="nav-badge"
+                          initial={{ opacity: 0, scale: 0.8 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.8 }}
+                          transition={{ duration: 0.18, ease: EASE_OUT }}
+                        >
+                          <AnimatedNumber value={item.badge} />
+                        </motion.span>
+                      ) : null}
+                    </AnimatePresence>
                   </button>
                 );
               })}
@@ -377,6 +618,13 @@ export function App() {
           </div>
 
           <div className="sidebar-foot">
+            {token ? (
+              <button type="button" className="btn btn-sm setup-launch" onClick={() => setWizardOpen(true)}>
+                <ListChecks size={14} strokeWidth={1.75} />
+                <span>Kurulum</span>
+                {setupStatus && !setupStatus.completedAt ? <span className="setup-launch-dot" aria-label="tamamlanmadı" /> : null}
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn-sm"
@@ -391,7 +639,7 @@ export function App() {
           </div>
         </aside>
 
-        <main className="main">
+        <main className={`main${page === 'queue' && token ? ' main--wide' : ''}`}>
           {!token ? (
             <motion.section className="panel" {...enterProps} style={{ maxWidth: 480, marginTop: 40 }}>
               <h2 className="page-title" style={{ fontSize: 26 }}>Yerel servis bağlantısı</h2>
@@ -420,30 +668,13 @@ export function App() {
             </motion.section>
           ) : (
             <>
-              <AnimatePresence>
-                {notice ? (
-                  <motion.div
-                    initial={{ opacity: 0, y: -8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    transition={{ duration: 0.18, ease: EASE_OUT }}
-                    className="panel"
-                    style={{ marginBottom: 18, padding: '11px 15px', borderColor: 'var(--accent)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-                  >
-                    <span>{notice}</span>
-                    <button type="button" className="btn btn-sm" onClick={() => setNotice(null)} aria-label="Bildirimi kapat">
-                      <X size={13} />
-                    </button>
-                  </motion.div>
-                ) : null}
-              </AnimatePresence>
-
+              <AnimatePresence mode="wait">
               {page === 'queue' && (
                 <motion.section key="queue" {...enterProps}>
                   <header className="page-header">
                     <div>
                       <h2 className="page-title">Kuyruk</h2>
-                      <p className="page-sub">Bağlantı yapıştırarak veya tarayıcı eklentisinden gelen indirmeleri canlı izle.</p>
+                      <p className="page-sub">Bağlantıyı yapıştır, içeriği gör, biçimini seç. Eklentiden gelenler de burada canlı akar.</p>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button type="button" className="btn btn-sm" onClick={() => apiRequest('/api/queue/pause', { method: 'POST' }).then(refreshAll)}>
@@ -455,60 +686,65 @@ export function App() {
                     </div>
                   </header>
 
-                  <form className="panel paste-bar" onSubmit={handleStartDownload}>
-                    <input
-                      className="input"
-                      type="url"
-                      placeholder="YouTube, TikTok, Instagram, X, SoundCloud veya medya bağlantısı yapıştır..."
-                      value={pasteUrl}
-                      onChange={(e) => setPasteUrl(e.target.value)}
-                      required
-                    />
-                    <select className="select" value={pasteMode} onChange={(e) => setPasteMode(e.target.value as typeof pasteMode)}>
-                      <option value="video">Video</option>
-                      <option value="audio">Ses (MP3)</option>
-                      <option value="image">Görsel / Galeri</option>
-                      <option value="best">Otomatik</option>
-                    </select>
-                    <select className="select" value={pasteQuality} onChange={(e) => setPasteQuality(e.target.value)} disabled={pasteMode !== 'video'}>
-                      <option value="best">En iyi</option>
-                      <option value="2160p">2160p (4K)</option>
-                      <option value="1080p">1080p</option>
-                      <option value="720p">720p</option>
-                      <option value="480p">480p</option>
-                    </select>
-                    <button className="btn btn-primary" type="submit">
-                      <Download size={15} /> İndir
-                    </button>
-                  </form>
+                  <div className="queue-layout">
+                  <div className="queue-main">
+                  <PasteComposer
+                    settings={settings}
+                    toast={toast}
+                    pendingUrl={pendingUrl}
+                    onPendingConsumed={() => setPendingUrl(null)}
+                    focusSignal={focusSignal}
+                    onQueued={(job) => {
+                      pulseFrom('start', '.composer');
+                      if (job) setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
+                      void refreshAll();
+                    }}
+                  />
 
-                  <div className="job-list">
+                  <StatsStrip jobs={jobs} />
+
+                  <motion.div className="job-list">
                     <AnimatePresence mode="popLayout">
-                      {activeJobs.length === 0 ? (
-                        <motion.div key="empty" className="empty-state" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-                          Şu an aktif indirme yok. Yukarıya bir bağlantı yapıştırabilir veya herhangi bir sitede SaveKit butonuna tıklayabilirsin.
+                      {queueJobs.length === 0 ? (
+                        <motion.div
+                          key="empty"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1, transition: { duration: 0.3, delay: 0.1 } }}
+                          exit={{ opacity: 0, transition: { duration: 0.12 } }}
+                        >
+                          <EmptyQueue />
                         </motion.div>
                       ) : (
-                        activeJobs.map((job) => (
+                        queueJobs.map((job, i) => {
+                          const done = job.status === 'completed';
+                          return (
                           <motion.article
                             key={job.id}
                             layout={!reduceMotion}
-                            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0 }}
-                            transition={{ duration: 0.2, ease: EASE_OUT }}
+                            custom={i}
+                            variants={rows}
+                            initial="hidden"
+                            animate="show"
+                            exit="exit"
                             className="job-row"
                           >
                             <div className="job-top">
                               <div style={{ minWidth: 0 }}>
-                                <div className="job-title">{job.title || job.url}</div>
+                                <div className="job-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  {done ? <DoneCheck /> : null}
+                                  <span>{job.title || job.url}</span>
+                                </div>
                                 <div className="job-meta">
-                                  <span className="pill">{job.platform}</span>
+                                  <span className="pill">{platformName(job.platform)}</span>
                                   {job.engine ? <span className="pill">{job.engine}</span> : null}
-                                  <span className="pill">{STATUS_LABELS[job.status] || job.status}</span>
-                                  <span className="mono-metric">{Math.round(job.progress)}%</span>
-                                  <span className="mono-metric">{formatSpeed(job.speedBps)}</span>
-                                  <span className="mono-metric">Kalan: {formatEta(job.etaSeconds)}</span>
+                                  <span className={`pill ${done ? 'ok' : ''}`}>{STATUS_LABELS[job.status] || job.status}</span>
+                                  <span className="mono-metric"><AnimatedNumber value={done ? 100 : job.progress} suffix="%" /></span>
+                                  {done ? null : (
+                                    <>
+                                      <span className="mono-metric">{formatSpeed(job.speedBps)}</span>
+                                      <span className="mono-metric">Kalan: {formatEta(job.etaSeconds)}</span>
+                                    </>
+                                  )}
                                   {job.totalBytes ? (
                                     <span className="mono-metric">
                                       {formatBytes(job.downloadedBytes)} / {formatBytes(job.totalBytes)}
@@ -516,6 +752,18 @@ export function App() {
                                   ) : null}
                                 </div>
                               </div>
+                              {done ? (
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                  {job.fileExists !== false ? (
+                                    <button type="button" className="btn btn-sm btn-primary" onClick={() => handleOpenFile(job.id)}>
+                                      <PlayIcon mediaType={job.mediaType} /> {playLabel(job.mediaType)}
+                                    </button>
+                                  ) : null}
+                                  <button type="button" className="btn btn-sm" onClick={() => handleOpenFolder(job.id)}>
+                                    <FolderOpen size={13} /> Klasör
+                                  </button>
+                                </div>
+                              ) : (
                               <div style={{ display: 'flex', gap: 6 }}>
                                 {job.status === 'paused' ? (
                                   <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'resume')}>
@@ -530,14 +778,29 @@ export function App() {
                                   <X size={13} /> İptal
                                 </button>
                               </div>
+                              )}
                             </div>
                             <div className="progress-track">
-                              <div className="progress-bar" style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, job.progress / 100))})` }} />
+                              <div
+                                className={`progress-bar${done ? ' is-done' : job.status === 'downloading' ? ' is-live' : ''}`}
+                                style={{ transform: `scaleX(${done ? 1 : Math.max(0.02, Math.min(1, job.progress / 100))})` }}
+                              />
                             </div>
                           </motion.article>
-                        ))
+                          );
+                        })
                       )}
                     </AnimatePresence>
+                  </motion.div>
+                  </div>
+                  <QueueRail
+                    jobs={jobs}
+                    health={health}
+                    onOpenFolder={(id) => void handleOpenFolder(id)}
+                    onOpenFile={(id) => void handleOpenFile(id)}
+                    onShowPlatforms={() => setPage('platforms')}
+                    onShowHistory={() => setPage('history')}
+                  />
                   </div>
                 </motion.section>
               )}
@@ -549,43 +812,90 @@ export function App() {
                       <h2 className="page-title">Geçmiş</h2>
                       <p className="page-sub">Tamamlanan ve başarısız indirmeler. Diskten silinen dosyalar otomatik işaretlenir.</p>
                     </div>
+                    {jobs.some((j) => j.status === 'failed') ? (
+                      <button type="button" className="btn btn-sm" onClick={handleRetryFailed}>
+                        <RotateCcw size={14} /> Başarısızları tekrar dene
+                      </button>
+                    ) : null}
                   </header>
 
-                  <div className="filters-row">
-                    <input
-                      className="input"
-                      style={{ maxWidth: 320 }}
-                      placeholder="Başlık, kanal veya bağlantı ara..."
-                      value={historySearch}
-                      onChange={(e) => setHistorySearch(e.target.value)}
+                  <div className="history-toolbar">
+                    <Segmented
+                      name="history-status"
+                      value={historyStatus}
+                      onChange={setHistoryStatus}
+                      options={[
+                        { value: 'all', label: 'Tümü', hint: historyCounts.all },
+                        { value: 'completed', label: 'Tamamlanan', hint: historyCounts.completed },
+                        { value: 'failed', label: 'Başarısız', hint: historyCounts.failed },
+                      ]}
                     />
-                    <select className="select" style={{ maxWidth: 180 }} value={historyPlatform} onChange={(e) => setHistoryPlatform(e.target.value)}>
-                      <option value="all">Tüm platformlar</option>
-                      {knownPlatforms.map((p) => (
-                        <option key={p} value={p}>{p}</option>
-                      ))}
-                    </select>
+                    <div className="filters-row">
+                      <input
+                        className="input"
+                        style={{ maxWidth: 280 }}
+                        placeholder="Başlık, kanal veya bağlantı ara…"
+                        value={historySearch}
+                        onChange={(e) => setHistorySearch(e.target.value)}
+                      />
+                      <select className="select" style={{ maxWidth: 170 }} value={historyPlatform} onChange={(e) => setHistoryPlatform(e.target.value)}>
+                        <option value="all">Tüm platformlar</option>
+                        {knownPlatforms.map((p) => (
+                          <option key={p} value={p}>{p}</option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   {historyJobs.length === 0 ? (
                     <div className="empty-state">Eşleşen geçmiş kaydı bulunamadı.</div>
                   ) : (
-                    <div className="job-list">
-                      {historyJobs.map((job) => (
-                        <article key={job.id} className="job-row">
+                    <motion.div className="job-list" key={`${historyStatus}-${historyPlatform}`}>
+                      <AnimatePresence mode="popLayout">
+                      {(() => {
+                        let i = 0;
+                        return historyGroups.flatMap((group) => [
+                          <motion.div
+                            key={`g-${group.label}`}
+                            layout={!reduceMotion}
+                            className="group-heading"
+                            custom={i++}
+                            variants={rows}
+                            initial="hidden"
+                            animate="show"
+                            exit="exit"
+                          >
+                            {group.label} <span className="group-count">{group.jobs.length}</span>
+                          </motion.div>,
+                          ...group.jobs.map((job) => (
+                        <motion.article
+                          key={job.id}
+                          layout={!reduceMotion}
+                          custom={i++}
+                          variants={rows}
+                          initial="hidden"
+                          animate="show"
+                          exit="exit"
+                          className="job-row"
+                        >
                           <div className="job-top">
                             <div style={{ minWidth: 0 }}>
                               <div className="job-title">{job.title || job.url}</div>
                               <div className="job-meta">
-                                <span className="pill">{job.platform}</span>
+                                <span className="pill">{platformName(job.platform)}</span>
                                 {job.engine ? <span className="pill">Motor: {job.engine}</span> : null}
                                 <span className={`pill ${job.status === 'completed' ? 'ok' : 'err'}`}>
+                                  {job.status === 'completed' ? <DoneCheck size={14} /> : null}
                                   {STATUS_LABELS[job.status] || job.status}
                                 </span>
                                 {job.status === 'completed' && job.fileExists === false ? (
                                   <span className="pill warn">Dosya silinmiş</span>
                                 ) : null}
                                 {job.watermarkWarning ? <span className="pill warn">Filigranlı</span> : null}
+                                {job.totalBytes ? <span className="mono-metric">{formatBytes(job.totalBytes)}</span> : null}
+                                <span className="mono-metric">
+                                  {new Date(job.completedAt || job.updatedAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
+                                </span>
                               </div>
                               {job.error ? (
                                 <div className="mono-metric" style={{ color: 'var(--err)', marginTop: 6 }}>{job.error}</div>
@@ -593,9 +903,14 @@ export function App() {
                             </div>
                             <div style={{ display: 'flex', gap: 6 }}>
                               {job.status === 'completed' && job.fileExists !== false ? (
-                                <button type="button" className="btn btn-sm" onClick={() => handleOpenFolder(job.id)}>
-                                  <FolderOpen size={13} /> Klasör
-                                </button>
+                                <>
+                                  <button type="button" className="btn btn-sm btn-primary" onClick={() => handleOpenFile(job.id)}>
+                                    <PlayIcon mediaType={job.mediaType} /> {playLabel(job.mediaType)}
+                                  </button>
+                                  <button type="button" className="btn btn-sm" onClick={() => handleOpenFolder(job.id)}>
+                                    <FolderOpen size={13} /> Klasör
+                                  </button>
+                                </>
                               ) : null}
                               <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'retry')}>
                                 <RotateCcw size={13} /> Tekrar indir
@@ -605,9 +920,12 @@ export function App() {
                               </button>
                             </div>
                           </div>
-                        </article>
-                      ))}
-                    </div>
+                        </motion.article>
+                          )),
+                        ]);
+                      })()}
+                      </AnimatePresence>
+                    </motion.div>
                   )}
                 </motion.section>
               )}
@@ -643,8 +961,8 @@ export function App() {
                             </td>
                           </tr>
                         ) : (
-                          Object.entries(health?.platforms || {}).map(([plat, item]) => (
-                            <tr key={plat}>
+                          Object.entries(health?.platforms || {}).map(([plat, item], i) => (
+                            <motion.tr key={plat} custom={i} variants={rows} initial="hidden" animate="show">
                               <td style={{ fontWeight: 500 }}>{plat}</td>
                               <td>
                                 <span className={`pill ${item.status === 'green' ? 'ok' : item.status === 'yellow' ? 'warn' : item.status === 'red' ? 'err' : ''}`}>
@@ -653,7 +971,7 @@ export function App() {
                               </td>
                               <td className="mono-metric">{item.latencyMs != null ? `${item.latencyMs} ms` : '—'}</td>
                               <td style={{ color: 'var(--muted)', fontSize: 12.5 }}>{item.message || '—'}</td>
-                            </tr>
+                            </motion.tr>
                           ))
                         )}
                       </tbody>
@@ -714,12 +1032,12 @@ export function App() {
                           </tr>
                         </thead>
                         <tbody>
-                          {adapters.map((a) => (
-                            <tr key={a.platform}>
+                          {adapters.map((a, i) => (
+                            <motion.tr key={a.platform} custom={i} variants={rows} initial="hidden" animate="show">
                               <td style={{ fontWeight: 500 }}>{a.platform}</td>
                               <td><span className={`pill ${a.status === 'ok' ? 'ok' : 'warn'}`}>{a.status === 'ok' ? 'Normal' : 'Evrensel moda düştü'}</span></td>
                               <td style={{ color: 'var(--muted)', fontSize: 12.5 }}>{a.reason || '—'}</td>
-                            </tr>
+                            </motion.tr>
                           ))}
                         </tbody>
                       </table>
@@ -821,10 +1139,10 @@ export function App() {
                         <div style={{ fontWeight: 500 }}>Windows açılışında otomatik başlat</div>
                         <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>Görev Zamanlayıcı ile oturum açılışında 30sn gecikmeli başlar.</div>
                       </div>
-                      <input
-                        type="checkbox"
+                      <Switch
                         checked={settings.autoStart}
-                        onChange={(e) => setSettings({ ...settings, autoStart: e.target.checked })}
+                        onChange={(v) => setSettings({ ...settings, autoStart: v })}
+                        label="Windows açılışında otomatik başlat"
                       />
                     </div>
                     <div className="switch-row">
@@ -832,10 +1150,10 @@ export function App() {
                         <div style={{ fontWeight: 500 }}>Arşiv ile tekrar indirmeyi atla</div>
                         <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>Profil/playlist tekrar çalıştırıldığında yalnızca yeni öğeleri indirir.</div>
                       </div>
-                      <input
-                        type="checkbox"
+                      <Switch
                         checked={settings.useArchive}
-                        onChange={(e) => setSettings({ ...settings, useArchive: e.target.checked })}
+                        onChange={(v) => setSettings({ ...settings, useArchive: v })}
+                        label="Arşiv ile tekrar indirmeyi atla"
                       />
                     </div>
                     <div className="switch-row">
@@ -843,13 +1161,149 @@ export function App() {
                         <div style={{ fontWeight: 500 }}>Pano izleme (varsayılan kapalı)</div>
                         <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>Desteklenen bir bağlantı kopyalandığında indirme bildirimi önerir.</div>
                       </div>
-                      <input
-                        type="checkbox"
+                      <Switch
                         checked={settings.clipboardWatch}
-                        onChange={(e) => setSettings({ ...settings, clipboardWatch: e.target.checked })}
+                        onChange={(v) => setSettings({ ...settings, clipboardWatch: v })}
+                        label="Pano izleme"
                       />
                     </div>
                   </div>
+
+                  <div className="panel" style={{ marginTop: 16 }}>
+                    <div className="switch-row">
+                      <div>
+                        <div style={{ fontWeight: 500 }}>Masaüstü bildirimleri</div>
+                        <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                          Windows bildiriminde dosya adı, boyutu ve Dosyayı aç / Klasörü göster butonları. Art arda bitenler tek bildirimde toplanır.
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        <Segmented
+                          name="notify-mode"
+                          size="sm"
+                          value={settings.notifications ?? 'completed'}
+                          onChange={(v) => setSettings({ ...settings, notifications: v })}
+                          options={[
+                            { value: 'completed', label: 'Tamamlananlar' },
+                            { value: 'all', label: 'Hatalar da' },
+                            { value: 'off', label: 'Kapalı' },
+                          ]}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            apiRequest('/api/notifications/test', { method: 'POST' })
+                              .then(() => showNotice('Test bildirimi gönderildi.', 'ok'))
+                              .catch((err) => showError('Test bildirimi gönderilemedi', err))
+                          }
+                        >
+                          Dene
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="panel" style={{ marginTop: 16 }}>
+                    <div className="switch-row">
+                      <div>
+                        <div style={{ fontWeight: 500 }}>Video üzerinde indirme butonu</div>
+                        <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                          Adaptörü olmayan sitelerde &lt;video&gt; üzerine gelince köşede küçük indir butonu gösterir.
+                        </div>
+                      </div>
+                      <Switch
+                        checked={settings.hoverButtonEnabled}
+                        onChange={(v) => setSettings({ ...settings, hoverButtonEnabled: v })}
+                        label="Video üzerinde indirme butonu"
+                      />
+                    </div>
+                    {settings.hoverButtonDisabledDomains.length > 0 ? (
+                      <div className="switch-row" style={{ alignItems: 'flex-start' }}>
+                        <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>Bu sitelerde kapalı</div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' }}>
+                          {settings.hoverButtonDisabledDomains.map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              className="chip"
+                              aria-pressed="false"
+                              title="Listeden çıkar"
+                              onClick={() =>
+                                setSettings({ ...settings, hoverButtonDisabledDomains: settings.hoverButtonDisabledDomains.filter((x) => x !== d) })
+                              }
+                            >
+                              <span className="mono-metric" style={{ color: 'var(--fg)' }}>{d}</span> ×
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <h3 className="section-heading">Platform presetleri</h3>
+                  <div className="panel" style={{ padding: 0, overflow: 'hidden' }}>
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Platform</th>
+                          <th>Varsayılan</th>
+                          <th>Video kalitesi</th>
+                          <th>Ses</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.keys(settings.presets).sort().map((platform) => {
+                          const p = settings.presets[platform] as Record<string, unknown>;
+                          const mode = String(p.mode ?? 'best');
+                          const audioVal = `${String(p.audioFormat ?? 'mp3')}:${String(p.audioBitrate ?? 320)}`;
+                          return (
+                            <tr key={platform} className="preset-row">
+                              <td style={{ fontWeight: 500 }}>{platform}</td>
+                              <td>
+                                <select className="select" value={mode} onChange={(e) => updatePreset(platform, { mode: e.target.value })} aria-label={`${platform} varsayılan mod`}>
+                                  {PRESET_MODES.map((m) => (
+                                    <option key={m.value} value={m.value}>{m.label}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td>
+                                <select
+                                  className="select"
+                                  value={String(p.quality ?? 'best')}
+                                  disabled={mode === 'audio' || mode === 'image'}
+                                  onChange={(e) => updatePreset(platform, { quality: e.target.value })}
+                                  aria-label={`${platform} video kalitesi`}
+                                >
+                                  {PRESET_QUALITIES.map((q) => (
+                                    <option key={q} value={q}>{q === 'best' ? 'En iyi' : q}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td>
+                                <select
+                                  className="select"
+                                  value={PRESET_AUDIO.some((a) => a.value === audioVal) ? audioVal : 'mp3:320'}
+                                  onChange={(e) => {
+                                    const [fmt, br] = e.target.value.split(':');
+                                    updatePreset(platform, { audioFormat: fmt, audioBitrate: Number(br) });
+                                  }}
+                                  aria-label={`${platform} ses biçimi`}
+                                >
+                                  {PRESET_AUDIO.map((a) => (
+                                    <option key={a.value} value={a.value}>{a.label}</option>
+                                  ))}
+                                </select>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p style={{ margin: '8px 2px 0', fontSize: 12, color: 'var(--muted)' }}>
+                    Panelde bir bağlantı incelendiğinde seçimler bu presetlerle önceden doldurulur. Değişiklikler "Değişiklikleri kaydet" ile kalıcı olur.
+                  </p>
 
                   <h3 className="section-heading">YouTube SponsorBlock</h3>
                   <div className="panel">
@@ -893,14 +1347,16 @@ export function App() {
                   <h3 className="section-heading">Tarayıcı eklentisi eşleştirme</h3>
                   <div className="panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
                     <div>
-                      <div style={{ fontWeight: 500 }}>Tek kullanımlık 6 haneli eşleştirme kodu</div>
+                      <div style={{ fontWeight: 500 }}>Eklenti kendiliğinden bağlanma isteği gönderir</div>
                       <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
-                        Kodu üretip tarayıcıdaki SaveKit eklenti popup'ına girerek bağlantıyı yetkilendir.
+                        İstek gelince sağ altta “Bağla” kartı çıkar. Olmazsa 6 haneli kod üretip eklentide “Kodla eşleştir”e yapıştır.
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                       {pairCode ? <span className="mono-metric" style={{ fontSize: 20, color: 'var(--accent)', fontWeight: 600 }}>{pairCode}</span> : null}
+                      {pairCode ? <CopyCodeButton code={pairCode} /> : null}
                       <button type="button" className="btn" onClick={handleCreatePairCode}>Kod üret</button>
+                      <button type="button" className="btn" onClick={() => setWizardOpen(true)}>Adım adım</button>
                     </div>
                   </div>
                 </motion.section>
@@ -933,8 +1389,8 @@ export function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {Object.entries(health?.engines || {}).map(([name, eng]) => (
-                          <tr key={name}>
+                        {Object.entries(health?.engines || {}).map(([name, eng], i) => (
+                          <motion.tr key={name} custom={i} variants={rows} initial="hidden" animate="show">
                             <td className="mono-metric" style={{ color: 'var(--fg)' }}>{name}</td>
                             <td>
                               <span className={`pill ${eng.installed ? 'ok' : 'err'}`}>
@@ -942,7 +1398,7 @@ export function App() {
                               </span>
                             </td>
                             <td className="mono-metric">{eng.version || '—'}</td>
-                          </tr>
+                          </motion.tr>
                         ))}
                       </tbody>
                     </table>
@@ -983,10 +1439,61 @@ export function App() {
                   <div className="log-box">{logs.length > 0 ? logs.join('\n') : 'Henüz log kaydı yok.'}</div>
                 </motion.section>
               )}
+              </AnimatePresence>
             </>
           )}
         </main>
       </div>
+      <SetupWizard
+        open={wizardOpen && Boolean(token)}
+        status={setupStatus}
+        refreshStatus={refreshSetup}
+        jobs={jobs}
+        onClose={closeWizard}
+        onFinish={() => {
+          setWizardOpen(false);
+          void refreshSetup();
+          showNotice('Kurulum tamamlandı. İyi indirmeler.', 'ok');
+        }}
+        onOpenFolder={(id) => void handleOpenFolder(id)}
+        toast={toast}
+        pairRequests={pairRequests}
+        onDecidePair={decidePair}
+      />
+      {token && !(wizardOpen && Boolean(token)) && pairRequests.length ? (
+        <PairApproval requests={pairRequests} onDecide={decidePair} floating />
+      ) : null}
+      <AnimatePresence>
+        {serviceDown ? (
+          <motion.div
+            key="service-down"
+            className="service-down"
+            role="alert"
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -24 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -16 }}
+            transition={{ duration: 0.3, ease: EASE_OUT }}
+          >
+            <span className="service-down-dot" aria-hidden="true" />
+            <span>
+              <strong>SaveKit servisi kapalı.</strong> Masaüstündeki SaveKit kısayoluna tıkla; açılınca bu pencere kendiliğinden bağlanır.
+            </span>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+      <ToastStack toasts={toasts} dismiss={dismissToast} />
     </>
   );
+}
+
+
+/** Button wording for opening a finished download with its default app. */
+function playLabel(mediaType: string | null | undefined): string {
+  if (mediaType === 'audio') return 'Dinle';
+  if (mediaType === 'image') return 'Aç';
+  return 'Oynat';
+}
+
+function PlayIcon({ mediaType }: { mediaType: string | null | undefined }) {
+  return mediaType === 'image' ? <ImageIcon size={13} /> : <Play size={13} />;
 }

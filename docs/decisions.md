@@ -30,3 +30,72 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 ## ADR-008: Vimeo Oturumsuz Yedek Akış
 - **Durum:** Vimeo'nun `vimeo.com/<id>` web istemcisi anonim isteklerde oturum istemekte, ancak herkese açık videolar `player.vimeo.com/video/<id>` üzerinden çerezsiz çekilebilmektedir.
 - **Karar:** `vimeo.com/<id>` çerezsiz istekte `AuthRequiredError` aldığında motor otomatik olarak `player.vimeo.com/video/<id>` dener; o da reddedilirse kullanıcıdan çerez onayı ister.
+
+## ADR-009: Panelde İncele-Sonra-İndir Akışı ve Motion Katmanı
+- **Karar:** Paneldeki bağlantı kutusu doğrudan indirmek yerine önce `POST /api/info` çağırır; kapak, başlık, süre ve içeriğe göre dinamik sekmeler (Video, Ses, Görsel, Klip, Altyazı, Kapak, Liste) gösterir. Seçimler istemci tarafında `settings.presets[platform]` ile önceden doldurulur; servis `preset` alanı gönderilmez (açık seçimlerin presetle ezilmemesi için). `/api/info` başarısız olursa "Yine de otomatik indir" (`mode: best`) sunulur.
+- **Karar:** Sayfanın herhangi bir yerinde (metin alanı dışında) yapıştırılan http(s) bağlantısı Kuyruk sayfasında otomatik incelenir; `/` bağlantı kutusuna odaklanır. Pano izni gerekmez (yalnızca `paste` olayı okunur).
+- **Karar:** Panel, çerez gönderemez; `requiresAuth` dönen içeriklerde kullanıcıya eklenti üzerinden indirmesi önerilir.
+- **Karar:** Arka plan üç yavaş renk alanı + silik nokta ızgarası + film grain'den oluşur; tüm animasyonlar yalnızca transform/opacity kullanır, yaylar sönümlü (salınımsız) ayarlıdır. Kenar çubuğunda `backdrop-filter` kullanılmaz (hareketli katmanı her karede yeniden bulanıklaştırmasın diye). Hız grafiği yalnızca panel açıldıktan sonra gözlenen değerleri çizer; geçmiş uydurulmaz.
+
+## ADR-010: İlk Açılış Kurulum Sihirbazı
+- **Sınır:** Chromium, mağaza dışı (paketlenmemiş) eklentinin bir program tarafından kendiliğinden kurulmasına izin vermez (yalnızca kurumsal politika / mağaza ile mümkün). Bu yüzden "Paketlenmemiş öğe yükle" tıklaması kullanıcıda kalır; sihirbaz geri kalan her şeyi otomatikleştirir.
+- **Akış (panel, ilk açılışta kendiliğinden):** 1) servis + motor durumu, eksikse FFmpeg'i tek tıkla kur; 2) servis, kurulu Chrome/Edge/Brave'i App Paths + bilinen yollardan bulur ve uzantılar sayfasını açar (sabit exe yolu + argüman listesi, shell yok), eklenti klasörünü Gezgin'de gösterir / yolu kopyalar; 3) eşleştirme kodu kendiliğinden üretilir; 4) 19 sn'lik örnek videoyla deneme indirmesi; 5) özet.
+- **Canlı algılama:** Eklenti açılışta ve popup açılınca `POST /api/extension/hello` (sürüm + tarayıcı adı) gönderir. Uç nokta token istemez (eşleşmemiş eklentinin token'ı yok) ama yalnızca `chrome-extension://` / `moz-extension://` Origin'ini kabul eder, hassas veri döndürmez, ayar değiştirmez. Eşleştirme ve selam `onboarding.updated` WebSocket olayı yayınlar; sihirbaz ayrıca 2,5 sn'de bir durumu yoklar.
+- **Kalıcılık:** İlerleme `settings` tablosunda `meta:onboarding` anahtarında. "Sonra" sihirbazı kapatır (localStorage), kenar çubuğundaki "Kurulum" butonu her zaman yeniden açar.
+
+## ADR-011: Panel Ayrı Uygulama Penceresinde, Zengin Bildirimler
+- **Pencere:** Panel artık tarayıcı sekmesinde değil, Chromium uygulama modunda (`--app=URL`) açılıyor: sekme ve adres çubuğu yok, görev çubuğunda kendi girişi var. Sıra Edge → Chrome → Brave (Edge her Windows'ta var); hiçbiri yoksa normal sekmeye düşer. Ayrı `--user-data-dir` (`%LOCALAPPDATA%\SaveKit\panel-window`), kullanıcının açık tarayıcısından bağımsız açılmasını ve pencere konumunu hatırlamasını sağlar. pywebview/WebView2 düşünüldü: Python 3.15 için pythonnet tekerleği yok, ek bağımlılık ve risk.
+- **Bildirim kaynağı hatası:** Test paketi tamamlanan sahte işlerle gerçek Windows bildirimi ("Private Reel") gösteriyordu. `tests/conftest.py` `SAVEKIT_NO_NOTIFY=1` koyar; gönderici bu durumda hiçbir şey yapmaz.
+- **Bildirim içeriği:** ToastGeneric: başlık, medya adı, "platform · boyut · yükleyen", görsel indirmelerde önizleme, "Dosyayı aç" / "Klasörü göster" butonları (protocol activation, arka planda dinleyici gerekmez). 2,5 sn içinde biten indirmeler tek bildirimde toplanır. HKCU `AppUserModelId\SaveKit.Downloader` ile ad + ikon kaydı.
+- **Gürültü:** Ayar `notifications`: completed (varsayılan) / all (hatalar da) / off. Panel penceresi öndeyken (WebSocket `focus`/`blur`) tamamlanma bildirimi gösterilmez; panel kendi bildirimini gösteriyor.
+- **Geniş ekran:** Kuyruk sayfası ≥1280 px'te iki sütun: sağda son 24 saat grafiği, son indirilenler, platform durumu. Boş kuyruk için animasyonlu tepsi sahnesi. Arka plan havuzları daha hızlı (28–36 sn) ve belirgin. Hepsi yalnızca transform/opacity, reduced-motion'da durağan.
+
+## ADR-012: Canlı Arka Plan (Canvas Nokta Alanı)
+- CSS nokta ızgarası yerine tek bir `<canvas>`: sürekli kayan yumuşak dalga, imleç çevresinde büyüyüp accent rengine dönen noktalar, tıklamada ve uygulama olaylarında yayılan halkalar (indirme başladı: bağlantı kutusundan; bitti: kuyruktan çift halka; hata: `--err` renginde; sayfa değişimi: menüden), aktif indirme varken çapraz akan bir akım (indirme sayısıyla hızlanır).
+- "Yalnızca transform/opacity" kuralı CSS özellik animasyonları için; canvas çizimi layout/paint tetiklemez. Ölçüm: 1600×900'de kare başına medyan 1 ms, en kötü 3 ms. Sekme gizliyken durur, boşta ~30 fps'e düşer. Reduced motion: tek statik kare.
+- Ek katmanlar: yavaş dönen aurora şeridi (rotate/translate) ve 18 sn'de bir ekranı geçen hafif ışık süpürmesi (translate/opacity). Renkler nötr + tek accent; neon, mor-mavi gradyan, zıplama yok.
+
+## ADR-013: Alt Süreçlerde Konsol Penceresi Yok
+- Servis konsolsuz çalışınca (pythonw, otomatik başlatma, pencereli PyInstaller) başlattığı her konsol programı (ffmpeg, deno, schtasks, powershell, pip, gallery-dl, yt-dlp'nin kendi çağrıları) kısa süreliğine cmd penceresi açıyordu. `winproc.hide_child_consoles()` açılışta `subprocess.Popen`'a `CREATE_NO_WINDOW` ekler; konsoldan başlatılınca devreye girmez, açıkça yeni konsol isteyen çağrılara dokunmaz. pythonw altında ölçüldü: düzeltmesiz 1 yeni konsol penceresi, düzeltmeyle 0.
+- `ffmpeg -version` artık ikili dosya (yol + mtime) başına önbellekte; panel /api/health'i birkaç saniyede bir sorduğu için en sık yanıp sönen pencere buydu.
+
+## ADR-014: Servis Kapalıyken Açık Mesaj
+- Eklenti "Failed to fetch" gösteriyordu: servis (127.0.0.1:48721) kapanmıştı ama kullanıcı bunu göremiyordu. Arka plan betiği ağ hatalarını "SaveKit çalışmıyor, masaüstü kısayoluyla başlat" mesajına çeviriyor; açılır pencere de aynı dili kullanıyor.
+- Panel penceresi servis kapalıyken üstte kırmızı noktalı bir uyarı gösterir, 3 sn'de bir yoklar, servis dönünce uyarıyı kaldırıp verileri yeniler.
+- Kapanış nedeni artık savekit.log'a yazılıyor (tepsi "Çıkış", sinyal numarası ya da beklenmeyen hata), böylece sessiz kapanmalar teşhis edilebilir.
+
+## ADR-015: Chrome Yerel Ağ Ön Kontrolüne İzin
+- Eklentinin "Failed to fetch" hatasının asıl nedeni: Chrome, 127.0.0.1'e giden isteklerden önce `Access-Control-Request-Private-Network: true` başlıklı bir ön kontrol yapıyor. Starlette 1.10 bunu varsayılan olarak reddediyor (400 "Disallowed CORS private-network"), Chrome isteği hiç göndermiyordu.
+- CORS'ta `allow_private_network=True`. Kaynak listesi değişmedi (yalnızca eklenti ve 127.0.0.1), başka siteler hâlâ 400 alıyor ve izin başlığı almıyor. Test eklendi.
+
+## ADR-016: Tek Tıkla Eşleştirme (Kod Yazmadan)
+- Eşleşmemiş eklenti açılışta, sayfa ya da açılır pencere açıldığında `POST /api/pair/request` ile istek gönderir (yalnızca eklenti kaynağı; web sitesi ve kaynaksız istek 403). Panel WebSocket `pair.requests` olayıyla "… eklentisi bağlanmak istiyor · Reddet / Bağla" kartını gösterir (sağ alt; sihirbaz açıksa eşleştirme adımında).
+- Onay yalnızca belirteç sahibi panelden verilir. Eklenti belirteci `POST /api/pair/poll` uzun yoklamasıyla (≤20 sn) ve yalnızca kendisinin bildiği gizli değerle alır; onaylanan istek bir kez tüketilir. İstekler 10 dk geçerli, aynı eklentiden yeni istek eskisinin yerini alır, en fazla 5 bekleyen istek.
+- Neden belirteç sistemi hâlâ var: servis yerel ağda dinliyor; başka bir eklenti ya da bilgisayardaki herhangi bir program indirme başlatıp ayarları değiştirebilmesin. Kullanıcıya yük sadece tek "Bağla" tıklaması.
+- 6 haneli kod yedek yol olarak kaldı ("Olmadı mı? Kodla eşleştir"); "Kopyala" düğmesi eklendi, eklenti boşluklu kodu da kabul ediyor.
+- Eklentinin belirteci 401 alırsa (servis yeniden kuruldu) belirteci unutup yeniden istek gönderir.
+- `POST /api/extension/open-panel`: eşleşmemiş eklenti bile panel penceresini açtırabilir (onay için); belirteçli adres yalnızca yerel tarayıcı sürecine gider, çağırana dönmez; 3 sn'de bir sınırı.
+
+## ADR-017: Klasör/Oynat ve İş Durumu Kuralları
+- "Klasör" boşluklu dosya adlarında Belgeler'i açıyordu: `subprocess` `/select,<yol>` parametresini bütünüyle tırnaklıyor, Explorer bunu okuyamayıp varsayılana düşüyor. `shell_open.reveal` artık `explorer.exe /select,"<yol>"` komutunu dize olarak veriyor. Gerçek Explorer'da karşılaştırıldı: eski komut Belgeler, yeni komut doğru klasör ve dosya seçili.
+- "Oynat" / "Dinle" / "Aç" (medya türüne göre): `POST /api/open-file` dosyayı varsayılan uygulamayla açar. Yalnızca indirme klasöründeki video/ses/görsel uzantıları; çalıştırılabilir dosya asla açılmaz. Kuyrukta, geçmişte, sağ paneldeki "Son indirilenler"de ve tamamlanma bildiriminde var. Dosya silinmiş ama klasörü duruyorsa "Klasör" yine klasörü açar.
+- İş durumu kuralları (aksi 409): duraklat yalnızca bekleyen/inen işe, devam yalnızca duraklatılmışa, iptal yalnızca bitmemişe. Kuyrukta bekleyen işe devam "Kuyrukta"ya döner ("İndiriliyor"da takılmaz). Başlamadan iptal edilen iş sırası gelince başlamaz. Süren işin kaydı silinirse önce iptal edilir.
+- Açılışta önceki oturumdan "kuyrukta/iniyor/duraklatıldı" kalan işler "SaveKit kapandığında yarım kaldı" hatasıyla başarısız sayılır; aktif sayısını şişirmez, Tekrar indir ile yeniden başlatılabilir.
+
+## ADR-018: Sitedeki İndir Düğmesi Teması ve Sürüklenebilir Pencere
+- Sitedeki "İndir" düğmesi açık YouTube'da beyaz üstüne beyaz görünüyordu: tema, `body` arka planından okunuyordu; YouTube'un `body`'si saydam (`rgba(0,0,0,0)`) ve bu siyah sayılıyordu. Saydam (alfa < 0.5) renkler artık atlanıyor, `body` sonra `html`, en son işletim sistemi tercihi. YouTube'da `<html dark>` yoksa sayfa açık kabul edilir (işletim sistemi koyu olsa bile); YouTube Music her zaman koyu.
+- Düğme ikonu SaveKit accent renginde (sitenin kendi düğmelerinden ayırt edilsin); hata durumu kırmızı.
+- İndirme seçenekleri penceresi başlığından sürüklenir (sürüklerken transform, bırakınca left/top; başlık ekranda kalacak şekilde sınırlanır). Bırakılan yer `chrome.storage.local` içinde `savekitPopoverPos` olarak saklanır, sonraki açılışta orada açılır; başlığa çift tıklamak düğmenin yanına döndürür ve kaydı siler.
+
+## ADR-019: Her Videonun Üstünde "Videoyu indir" Düğmesi
+- Video üstü düğme önceden yalnızca site adaptörü olmayan sitelerde açılıyordu ve farenin doğrudan `<video>` üstünde olmasını bekliyordu. TikTok/YouTube/Instagram oynatıcının üstüne saydam katman koyduğu için hiç çıkmıyordu; TikTok adaptörünün seçicileri de site değiştikçe tutmuyor.
+- Artık her sitede çalışır (adaptörün kendi düğmesine ek olarak). Farenin altındaki video konumdan bulunur (en büyük görünür video, en az 160×110), düğme videonun sol üstüne yerleşir ve kaydırırken onu izler (transform, rAF ile en fazla kare başına bir hesap). Oynatıcıya giden tıklamalar düğmede durdurulur.
+- Adres: TikTok video sayfasında ve YouTube izleme/Shorts sayfasında adres çubuğu; akışta oynatıcının üst öğelerinde gönderi bağlantısı ya da TikTok oynatıcı kimliği (`xgwrapper-…-<videoId>` → `tiktok.com/@kullanıcı/video/<id>`); son çare http kaynak adresi ya da sayfa adresi (blob: adresleri asla gönderilmez).
+- Eklenti penceresindeki "Video üzeri indir butonu" ve "Bu sitede gizle" ayarları bu düğmeyi açıp kapatır.
+
+## ADR-020: En Yüksek Kalite Varsayılanı
+- "Uyumlu (H.264)" seçeneği `bestvideo[vcodec^=avc1]` ile yalnızca H.264 istiyordu; YouTube H.264'ü en fazla 1080p verdiği için 1440p/4K videolar 1080p iniyordu. Artık yt-dlp `format_sort` önce çözünürlük ve kare hızına bakar (`res, fps`), H.264/AAC yalnızca aynı çözünürlükteki biçimler arasında tercih edilir. "En iyi" AV1/VP9'u tercih eder. Kalite seçimi (ör. 720p) yine üst sınırdır.
+- YouTube hızlı indirme hazır ayarı `quality: 1080p` yerine `best`. Kayıtlı ayarlarda eski varsayılanın birebir aynısı varsa açılışta `best`'e yükseltilir; kullanıcının değiştirdiği hazır ayara dokunulmaz.
+- İndirme penceresi "Uyumlu" seçiliyken AV1/VP9 biçimlerini gizlemiyor: her çözünürlük bir kez görünür (varsa H.264, yoksa VP9/AV1 etiketiyle), en yüksek çözünürlük varsayılan seçilir; codec değişince seçili çözünürlük korunur.
+- Tamamlanan işin boyutu diskteki dosyalardan yazılır (ilerleme yalnızca son inen akışı, çoğu zaman ses parçasını biliyordu: 513 MB'lık dosya 18.6 MB görünüyordu).
+- Testler indirmeleri geçici klasöre yazar (`conftest.py` `SAVEKIT_DOWNLOAD_DIR`); daha önce kullanıcının İndirilenler\SaveKit klasörüne bozuk `recovered.mp4` bırakıyordu.

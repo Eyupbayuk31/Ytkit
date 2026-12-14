@@ -22,6 +22,11 @@ async function init() {
   const pairInput = document.getElementById('pair-code') as HTMLInputElement;
   const pairSubmit = document.getElementById('pair-submit')!;
   const pairMsg = document.getElementById('pair-msg')!;
+  const pairTitle = document.getElementById('pair-title')!;
+  const pairSub = document.getElementById('pair-sub')!;
+  const pairRetry = document.getElementById('pair-retry')!;
+  const pairOpenPanel = document.getElementById('pair-open-panel')!;
+  let pairPoll: number | undefined;
   const openPanelBtn = document.getElementById('open-panel')!;
   const downloadPageBtn = document.getElementById('download-page') as HTMLButtonElement;
   const pageResult = document.getElementById('page-result')!;
@@ -72,18 +77,30 @@ async function init() {
   });
 
   let baseUrl = 'http://127.0.0.1:48721';
+  let retryPair = false;
 
   const refreshHealthAndJobs = async () => {
     try {
-      const h = await sendMsg<{ data: { version: string; queue: { active: number; queued: number } }; paired: boolean; baseUrl: string }>({
-        type: 'SAVEKIT_HEALTH',
-      });
+      const h = await sendMsg<{
+        data: { version: string; queue: { active: number; queued: number } };
+        paired: boolean;
+        pairState: 'idle' | 'waiting' | 'denied' | 'paired';
+        baseUrl: string;
+      }>({ type: 'SAVEKIT_HEALTH', retryPair });
+      retryPair = false;
       baseUrl = h.baseUrl;
-      statusLine.textContent = h.paired
-        ? `Çalışıyor · v${h.data.version}`
-        : `Servis açık · Eşleştirme gerekli`;
+      statusLine.textContent = h.paired ? `Çalışıyor · v${h.data.version}` : 'Servis açık · bağlanmayı bekliyor';
       statusLine.className = `status ${h.paired ? 'ok' : ''}`;
       pairBox.classList.toggle('hidden', h.paired);
+      const denied = h.pairState === 'denied';
+      pairTitle.textContent = denied ? 'Bağlantı panelde reddedildi' : 'SaveKit panelinde “Bağla”ya bas';
+      pairSub.textContent = denied
+        ? 'Yanlışlıkla olduysa Tekrar iste, sonra panelde Bağla.'
+        : 'Eklenti bağlanmak istiyor. Onaylayınca burası kendiliğinden güncellenir.';
+      pairRetry.classList.toggle('hidden', !denied);
+      // While waiting, re-check every 2 s so the popup flips to "Çalışıyor" right after approval.
+      window.clearTimeout(pairPoll);
+      if (!h.paired) pairPoll = window.setTimeout(() => void refreshHealthAndJobs(), 2000);
 
       if (h.paired) {
         const j = await sendMsg<{ data: { jobs: JobSummary[] } }>({ type: 'SAVEKIT_GET_JOBS' });
@@ -103,19 +120,36 @@ async function init() {
             .join('') || `<li class="hint">Henüz indirme yok.</li>`;
       }
     } catch {
-      statusLine.textContent = 'Yerel servis erişilemiyor (127.0.0.1:48721)';
+      statusLine.textContent = 'SaveKit çalışmıyor · masaüstündeki SaveKit kısayoluyla başlat';
       statusLine.className = 'status err';
+      window.clearTimeout(pairPoll);
+      pairPoll = window.setTimeout(() => void refreshHealthAndJobs(), 3000);
     }
   };
 
-  openPanelBtn.addEventListener('click', async () => {
-    const { savekitToken } = await chrome.storage.local.get(['savekitToken']);
-    const target = savekitToken ? `${baseUrl}/?token=${encodeURIComponent(String(savekitToken))}` : baseUrl;
-    chrome.tabs.create({ url: target });
+  const openPanelWindow = async () => {
+    // Opens SaveKit's own app window (not a browser tab), the same one the desktop shortcut opens.
+    try {
+      const resp = await fetch(`${baseUrl}/api/extension/open-panel`, { method: 'POST' });
+      if (!resp.ok) throw new Error(String(resp.status));
+    } catch {
+      pairMsg.textContent = 'SaveKit çalışmıyor · masaüstündeki SaveKit kısayoluyla başlat';
+      statusLine.textContent = 'SaveKit çalışmıyor · masaüstündeki SaveKit kısayoluyla başlat';
+      statusLine.className = 'status err';
+    }
+  };
+  openPanelBtn.addEventListener('click', () => void openPanelWindow());
+
+  pairRetry.addEventListener('click', () => {
+    retryPair = true;
+    void refreshHealthAndJobs();
   });
+  pairOpenPanel.addEventListener('click', () => void openPanelWindow());
 
   pairSubmit.addEventListener('click', async () => {
-    const val = pairInput.value.trim();
+    const raw = pairInput.value.trim();
+    // Codes are shown as '094 596' in the panel: accept them with spaces or dashes too.
+    const val = /^[\d\s-]+$/.test(raw) ? raw.replace(/[\s-]/g, '') : raw;
     if (!val) return;
     try {
       if (/^\d{6}$/.test(val)) {

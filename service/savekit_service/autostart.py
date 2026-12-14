@@ -63,28 +63,3 @@ def set_autostart(enabled: bool, *, delay_seconds: int = 30) -> tuple[bool, str]
     logger.warning("Failed to configure autostart task: %s", proc.stderr or proc.stdout)
     return False, (proc.stderr or proc.stdout).strip()
 
-
-def notify_windows(title: str, message: str, *, file_path: Path | None = None) -> None:
-    """Non-blocking Windows notification on download completion."""
-    if sys.platform != "win32":
-        return
-    try:
-        safe_title = title.replace("'", "''")[:80]
-        safe_msg = message.replace("'", "''")[:180]
-        ps = (
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; "
-            "$template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
-            "[Windows.UI.Notifications.ToastTemplateType]::ToastText02); "
-            "$nodes = $template.GetElementsByTagName('text'); "
-            f"$nodes.Item(0).AppendChild($template.CreateTextNode('{safe_title}')) | Out-Null; "
-            f"$nodes.Item(1).AppendChild($template.CreateTextNode('{safe_msg}')) | Out-Null; "
-            "$toast = [Windows.UI.Notifications.ToastNotification]::new($template); "
-            "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('SaveKit').Show($toast)"
-        )
-        subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception as exc:
-        logger.debug("Windows toast notification skipped: %s", exc)

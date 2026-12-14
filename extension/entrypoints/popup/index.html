@@ -17,11 +17,24 @@
       </header>
 
       <section id="pair-box" class="section hidden">
-        <label class="label" for="pair-code">Eşleştirme kodu (6 hane) veya token</label>
-        <div class="row">
-          <input id="pair-code" class="input" type="text" placeholder="123456" autocomplete="off" />
-          <button id="pair-submit" class="primary-btn" type="button">Eşleştir</button>
+        <div class="pair-wait">
+          <span class="pair-dot" aria-hidden="true"></span>
+          <div>
+            <strong id="pair-title">SaveKit panelinde “Bağla”ya bas</strong>
+            <p id="pair-sub" class="hint">Eklenti bağlanmak istiyor. Onaylayınca burası kendiliğinden güncellenir.</p>
+          </div>
         </div>
+        <div class="row">
+          <button id="pair-open-panel" class="primary-btn full" type="button">Paneli aç</button>
+          <button id="pair-retry" class="ghost-btn hidden" type="button">Tekrar iste</button>
+        </div>
+        <details class="pair-fallback">
+          <summary>Kodla eşleştir</summary>
+          <div class="row">
+            <input id="pair-code" class="input" type="text" inputmode="numeric" placeholder="123456" autocomplete="off" />
+            <button id="pair-submit" class="primary-btn" type="button">Eşleştir</button>
+          </div>
+        </details>
         <p id="pair-msg" class="hint"></p>
       </section>
 

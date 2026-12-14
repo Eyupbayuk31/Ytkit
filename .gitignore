@@ -33,3 +33,6 @@ cookies_*.txt
 Thumbs.db
 .vscode/
 .idea/
+
+# Claude Code local config
+.claude/

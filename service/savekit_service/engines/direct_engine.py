@@ -115,6 +115,9 @@ class DirectDownloadEngine:
                 total_hdr = resp.headers.get("content-length")
                 total_bytes = int(total_hdr) if total_hdr and total_hdr.isdigit() else None
                 stem, ext = self._filename_from_url(str(resp.url), ct)
+                # Same gate as extract_info: never save a web page (e.g. a YouTube watch page) as a "download".
+                if ct == "text/html" or not (ct.startswith(DIRECT_MEDIA_PREFIXES) or f".{ext}" in DIRECT_EXTS):
+                    raise EngineError(f"Doğrudan indirilebilir medya değil (Content-Type: {ct or 'bilinmiyor'}).")
 
                 out_path = resolve_safe_output_path(
                     download_root,

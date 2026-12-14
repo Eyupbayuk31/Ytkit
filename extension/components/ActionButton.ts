@@ -32,6 +32,7 @@ const BUTTON_CSS = `
   box-sizing: border-box;
 }
 .sk-wrap[data-theme="dark"] {
+  --sk-accent: #2dd4bf;
   --sk-bg: rgba(255, 255, 255, 0.10);
   --sk-bg-hover: rgba(255, 255, 255, 0.18);
   --sk-fg: #f1f1f1;
@@ -73,6 +74,10 @@ const BUTTON_CSS = `
   transition: transform 200ms var(--sk-ease);
   pointer-events: none;
 }
+/* SaveKit's colour on the icon so the button is told apart from the site's own ones. */
+.sk-btn-main .sk-content > span:first-child { color: var(--sk-accent); }
+.sk-wrap[data-state="error"] .sk-btn-main { color: #b42318; }
+.sk-wrap[data-theme="dark"][data-state="error"] .sk-btn-main { color: #f97066; }
 .sk-content {
   position: relative;
   z-index: 1;

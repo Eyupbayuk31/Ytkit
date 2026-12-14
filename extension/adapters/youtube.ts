@@ -152,7 +152,11 @@ export class YouTubeAdapter implements SiteAdapter {
   }
 
   theme(): ThemeMode {
+    // YouTube marks its dark theme with <html dark>; without it the page is light, whatever the
+    // OS setting says. YouTube Music is always dark.
+    if (location.hostname === 'music.youtube.com') return 'dark';
     if (document.documentElement.hasAttribute('dark')) return 'dark';
+    if (document.querySelector('ytd-app')) return 'light';
     return detectDocumentTheme();
   }
 

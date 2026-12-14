@@ -89,3 +89,34 @@ def test_router_download_fallback_records_engine_attempts(tmp_path: Path):
     assert res["engineAttempts"][0]["ok"] is False
     assert res["engineAttempts"][1]["engine"] == "gallery-dl"
     assert res["engineAttempts"][1]["ok"] is True
+
+
+def test_direct_download_refuses_html_page(tmp_path: Path, monkeypatch):
+    """A web page (e.g. a YouTube watch page) must fail, not be saved as a "completed" download."""
+    import httpx
+    import pytest
+
+    from savekit_service.engines import direct_engine
+
+    monkeypatch.setattr(direct_engine, "validate_public_url", lambda url: url)
+    real_client = httpx.Client
+
+    def fake_client(*args, **kwargs):
+        kwargs.pop("event_hooks", None)
+        kwargs["transport"] = httpx.MockTransport(
+            lambda request: httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"}, text="<html></html>")
+        )
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(direct_engine.httpx, "Client", fake_client)
+    engine = direct_engine.DirectDownloadEngine()
+    with pytest.raises(EngineError):
+        engine.download(
+            "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+            options=DownloadOptions(),
+            download_root=tmp_path,
+            progress_cb=lambda _: None,
+            cancel_event=threading.Event(),
+            pause_event=threading.Event(),
+        )
+    assert not any(p.is_file() for p in tmp_path.rglob("*"))

@@ -168,3 +168,31 @@ describe('F6 Adapters & Runtime', () => {
     expect(fb.findTargets(document, new URL('https://www.facebook.com/'))).toHaveLength(1);
   });
 });
+
+describe('theme detection', () => {
+  it('ignores transparent backgrounds instead of reading them as black', async () => {
+    const { backgroundLuminance } = await import('../adapters/types');
+    expect(backgroundLuminance('rgba(0, 0, 0, 0)')).toBeNull();
+    expect(backgroundLuminance('transparent')).toBeNull();
+    expect(backgroundLuminance('rgb(255, 255, 255)')).toBeCloseTo(1);
+    expect(backgroundLuminance('rgb(15, 15, 15)')).toBeLessThan(0.1);
+    expect(backgroundLuminance('rgb(255 255 255 / 0.2)')).toBeNull();
+  });
+
+  it('treats YouTube without <html dark> as light even when the OS prefers dark', () => {
+    const app = document.createElement('ytd-app');
+    document.body.appendChild(app);
+    const mm = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q.includes('dark') }) as MediaQueryList) as typeof window.matchMedia;
+    try {
+      document.documentElement.removeAttribute('dark');
+      expect(new YouTubeAdapter().theme()).toBe('light');
+      document.documentElement.setAttribute('dark', '');
+      expect(new YouTubeAdapter().theme()).toBe('dark');
+    } finally {
+      document.documentElement.removeAttribute('dark');
+      app.remove();
+      window.matchMedia = mm;
+    }
+  });
+});

@@ -52,9 +52,24 @@ class FFmpegManager:
         return bin_str
 
     def get_version(self) -> str | None:
+        """Cached per binary (path + mtime): /api/health asks every few seconds, and starting
+        ffmpeg each time is slow and, without a console, used to flash a window."""
         fp = self.ffmpeg_path()
         if not fp:
             return None
+        try:
+            key = (str(fp), Path(fp).stat().st_mtime_ns)
+        except OSError:
+            key = (str(fp), 0)
+        cache = getattr(self, "_version_cache", None)
+        if cache and cache[0] == key:
+            return cache[1]
+        version = self._probe_version(fp)
+        if version:
+            self._version_cache = (key, version)
+        return version
+
+    def _probe_version(self, fp: Path) -> str | None:
         try:
             proc = subprocess.run(
                 [str(fp), "-version"],

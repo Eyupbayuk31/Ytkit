@@ -14,6 +14,26 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# The first YouTube quick-download preset capped downloads at 1080p H.264. Stored copies of exactly
+# that default are upgraded to "best"; a preset the user changed is left alone.
+_OLD_YOUTUBE_PRESET = {
+    "mode": "video",
+    "quality": "1080p",
+    "container": "mp4",
+    "codecPreference": "compatible",
+    "embedMetadata": True,
+    "embedThumbnail": True,
+}
+
+
+def _upgrade_presets(settings: UserSettings) -> bool:
+    yt = settings.presets.get("youtube")
+    if yt == _OLD_YOUTUBE_PRESET:
+        settings.presets["youtube"] = {**yt, "quality": "best"}
+        return True
+    return False
+
+
 class Database:
     """Thread-safe SQLite store (WAL mode) for SaveKit state."""
 
@@ -105,7 +125,10 @@ class Database:
                 self.save_settings(defaults)
                 return defaults
             data = json.loads(row["value"])
-            return UserSettings.model_validate(data)
+            settings = UserSettings.model_validate(data)
+            if _upgrade_presets(settings):
+                self.save_settings(settings)
+            return settings
 
     def save_settings(self, settings: UserSettings) -> UserSettings:
         payload = settings.model_dump_json()
@@ -116,6 +139,19 @@ class Database:
                 (payload,),
             )
         return settings
+
+    def get_meta(self, key: str) -> str | None:
+        """Small internal key/value store (shares the settings table; 'user_settings' is reserved)."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (f"meta:{key}",)).fetchone()
+            return row["value"] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (f"meta:{key}", value),
+            )
 
     def get_queue_summary(self) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
@@ -283,6 +319,21 @@ class Database:
             )
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row_to_job(row)
+
+    def fail_interrupted_jobs(self, message: str) -> int:
+        """Jobs left active by a previous run (crash, quit mid-download) can never finish:
+        mark them failed so they stop counting as active and can be retried."""
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE jobs SET status = 'failed', stage = 'interrupted', error = ?, speed_bps = NULL,
+                       eta_seconds = NULL, updated_at = ?
+                WHERE status IN ('queued', 'downloading', 'processing', 'paused')
+                """,
+                (message, now),
+            )
+            return cur.rowcount
 
     def update_job(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
         column_map = {

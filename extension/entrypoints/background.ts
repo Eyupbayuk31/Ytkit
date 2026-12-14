@@ -26,11 +26,84 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (cfg.token) headers.set('X-SaveKit-Token', cfg.token);
 
   const resp = await fetch(`${cfg.baseUrl}${path}`, { ...init, headers });
+  if (resp.status === 401 && cfg.token) {
+    // The service's token changed (reinstall, new data folder): forget ours and ask again.
+    await chrome.storage.local.remove('savekitToken');
+    void autoPair();
+    throw new Error('SaveKit bağlantısı yenilenmeli: paneldeki "Bağla" düğmesine bas.');
+  }
   if (!resp.ok) {
     const errText = await resp.text().catch(() => resp.statusText);
     throw new Error(errText || `HTTP ${resp.status}`);
   }
   return (await resp.json()) as T;
+}
+
+// ── One-click pairing ─────────────────────────────────────────────────────
+// Unpaired, the extension asks the service to connect; the user presses "Bağla" in the panel and
+// the token comes back over a long-poll. No code to type. State: savekitPairState in storage.
+type PairState = 'idle' | 'waiting' | 'denied' | 'paired';
+let pairing = false;
+
+async function setPairState(state: PairState): Promise<void> {
+  await chrome.storage.local.set({ savekitPairState: state });
+}
+
+async function autoPair(): Promise<void> {
+  if (pairing) return;
+  pairing = true;
+  try {
+    const started = Date.now();
+    while (Date.now() - started < 15 * 60_000) {
+      const cfg = await getConfig(); // also keeps the service worker alive between polls
+      if (cfg.token) {
+        await setPairState('paired');
+        return;
+      }
+      const stored = (await chrome.storage.local.get('savekitPairRequest')).savekitPairRequest as
+        | { requestId: string; secret: string; baseUrl: string }
+        | undefined;
+      let req = stored && stored.baseUrl === cfg.baseUrl ? stored : undefined;
+      if (!req) {
+        const resp = await fetch(`${cfg.baseUrl}/api/pair/request`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ browser: browserName() }),
+        });
+        if (!resp.ok) throw new Error(`pair request ${resp.status}`);
+        const data = (await resp.json()) as { requestId: string; secret: string };
+        req = { ...data, baseUrl: cfg.baseUrl };
+        await chrome.storage.local.set({ savekitPairRequest: req });
+      }
+      await setPairState('waiting');
+      const resp = await fetch(`${cfg.baseUrl}/api/pair/poll`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: req.requestId, secret: req.secret }),
+      });
+      const result = (await resp.json()) as { status: string; token?: string };
+      if (result.status === 'approved' && result.token) {
+        await chrome.storage.local.set({ savekitToken: result.token });
+        await chrome.storage.local.remove('savekitPairRequest');
+        await setPairState('paired');
+        void ensureWebSocket();
+        return;
+      }
+      if (result.status === 'denied') {
+        await chrome.storage.local.remove('savekitPairRequest');
+        await setPairState('denied');
+        return;
+      }
+      if (result.status === 'unknown') {
+        // Expired or the service restarted: ask again on the next turn.
+        await chrome.storage.local.remove('savekitPairRequest');
+      }
+    }
+  } catch {
+    // Service not running: the next start, page or popup open tries again.
+  } finally {
+    pairing = false;
+  }
 }
 
 async function uploadDomainCookies(domain: string): Promise<string | null> {
@@ -55,6 +128,42 @@ async function uploadDomainCookies(domain: string): Promise<string | null> {
     body: JSON.stringify(payload),
   });
   return res.cookiesRef;
+}
+
+/** fetch() rejects with a TypeError ("Failed to fetch") when nothing listens on the port. */
+function isNetworkError(err: unknown): boolean {
+  return err instanceof TypeError || (err instanceof Error && /failed to fetch|networkerror|load failed/i.test(err.message));
+}
+
+function friendlyError(err: unknown): string {
+  if (isNetworkError(err)) {
+    return 'SaveKit çalışmıyor. Masaüstündeki SaveKit kısayoluna tıkla; açılınca Tekrar dene.';
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+function browserName(): string {
+  const ua = navigator.userAgent;
+  if ((navigator as Navigator & { brave?: unknown }).brave) return 'Brave';
+  if (ua.includes('Edg/')) return 'Microsoft Edge';
+  if (ua.includes('OPR/')) return 'Opera';
+  if (ua.includes('Firefox/')) return 'Firefox';
+  return 'Google Chrome';
+}
+
+/** Tells the local service an extension is installed (no token needed, nothing sensitive sent).
+ *  The setup wizard in the panel uses it to tick the "install the extension" step live. */
+async function sayHello(): Promise<void> {
+  const cfg = await getConfig();
+  try {
+    await fetch(`${cfg.baseUrl}/api/extension/hello`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: chrome.runtime.getManifest().version, browser: browserName() }),
+    });
+  } catch {
+    // service not running yet; the next start / popup open retries
+  }
 }
 
 let ws: WebSocket | null = null;
@@ -100,6 +209,8 @@ function classifyStreamUrl(url: string): DetectedStream['kind'] | null {
 
 export default defineBackground(() => {
   void ensureWebSocket();
+  void sayHello();
+  void autoPair();
 
   // Context menu ("SaveKit ile indir")
   chrome.runtime.onInstalled.addListener(() => {
@@ -157,10 +268,22 @@ export default defineBackground(() => {
     void (async () => {
       try {
         if (msg.type === 'SAVEKIT_HEALTH') {
+          void sayHello();
           const cfg = await getConfig();
           const resp = await fetch(`${cfg.baseUrl}/api/health`);
           const data = await resp.json();
-          sendResponse({ ok: true, data, paired: Boolean(cfg.token), baseUrl: cfg.baseUrl });
+          if (!cfg.token) {
+            if (msg.retryPair) await chrome.storage.local.remove(['savekitPairRequest', 'savekitPairState']);
+            void autoPair();
+          }
+          const { savekitPairState } = await chrome.storage.local.get('savekitPairState');
+          sendResponse({
+            ok: true,
+            data,
+            paired: Boolean(cfg.token),
+            pairState: cfg.token ? 'paired' : (savekitPairState as PairState) || 'waiting',
+            baseUrl: cfg.baseUrl,
+          });
           return;
         }
 
@@ -173,7 +296,8 @@ export default defineBackground(() => {
           });
           if (!resp.ok) throw new Error('Eşleştirme kodu geçersiz.');
           const data = (await resp.json()) as { token: string };
-          await chrome.storage.local.set({ savekitToken: data.token });
+          await chrome.storage.local.set({ savekitToken: data.token, savekitPairState: 'paired' });
+          await chrome.storage.local.remove('savekitPairRequest');
           void ensureWebSocket();
           sendResponse({ ok: true });
           return;
@@ -263,7 +387,7 @@ export default defineBackground(() => {
 
         sendResponse({ ok: false, error: 'Bilinmeyen mesaj türü' });
       } catch (err) {
-        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        sendResponse({ ok: false, error: friendlyError(err), serviceDown: isNetworkError(err) });
       }
     })();
     return true;

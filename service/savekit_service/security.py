@@ -134,6 +134,72 @@ class PairingManager:
         return matched
 
 
+class PairRequests:
+    """One-click pairing: the extension asks, the user approves in the panel, the extension
+    collects the token with a secret only it knows. No code to type.
+
+    The request endpoint is reachable without a token (an unpaired extension has none), so a
+    request alone grants nothing: only the panel, which already holds the token, can approve it.
+    """
+
+    def __init__(self, ttl_seconds: int = 600, max_pending: int = 5) -> None:
+        self._ttl = ttl_seconds
+        self._max = max_pending
+        self._items: dict[str, dict] = {}
+
+    def _prune(self) -> None:
+        now = time.time()
+        for rid in [r for r, item in self._items.items() if now - item["createdAt"] > self._ttl]:
+            del self._items[rid]
+
+    def create(self, origin: str, browser: str | None) -> tuple[str, str]:
+        self._prune()
+        # One live request per extension: a reloaded extension replaces its old request.
+        for rid in [r for r, item in self._items.items() if item["origin"] == origin and item["status"] == "pending"]:
+            del self._items[rid]
+        pending = sorted((i for i in self._items.values() if i["status"] == "pending"), key=lambda i: i["createdAt"])
+        while len(pending) >= self._max:
+            del self._items[pending.pop(0)["id"]]
+        rid = secrets.token_urlsafe(9)
+        secret = secrets.token_urlsafe(24)
+        self._items[rid] = {
+            "id": rid,
+            "secret": secret,
+            "origin": origin,
+            "browser": (browser or "")[:40] or None,
+            "createdAt": time.time(),
+            "status": "pending",
+        }
+        return rid, secret
+
+    def pending(self) -> list[dict]:
+        self._prune()
+        return [
+            {"id": i["id"], "origin": i["origin"], "browser": i["browser"], "createdAt": i["createdAt"]}
+            for i in sorted(self._items.values(), key=lambda i: i["createdAt"])
+            if i["status"] == "pending"
+        ]
+
+    def decide(self, rid: str, approve: bool) -> bool:
+        self._prune()
+        item = self._items.get(rid)
+        if not item or item["status"] != "pending":
+            return False
+        item["status"] = "approved" if approve else "denied"
+        return True
+
+    def poll(self, rid: str, secret: str) -> str:
+        """pending | approved | denied | unknown. An approved request is consumed by this call."""
+        self._prune()
+        item = self._items.get(rid)
+        if not item or not secrets.compare_digest(item["secret"], secret or ""):
+            return "unknown"
+        status_ = item["status"]
+        if status_ != "pending":
+            del self._items[rid]
+        return status_
+
+
 def require_token(
     request: Request,
     x_savekit_token: str | None = Header(default=None, alias="X-SaveKit-Token"),

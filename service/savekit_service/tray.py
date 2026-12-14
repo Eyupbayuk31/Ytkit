@@ -3,12 +3,13 @@ from __future__ import annotations
 import logging
 import subprocess
 import threading
-import webbrowser
 from pathlib import Path
 from typing import Callable
 
 from PIL import Image, ImageDraw
 import pystray
+
+from .panel_window import open_panel_window
 
 logger = logging.getLogger("savekit.tray")
 
@@ -36,7 +37,9 @@ class SaveKitTray:
         on_toggle_pause: Callable[[], bool],
         on_update: Callable[[], None],
         on_exit: Callable[[], None],
+        data_dir: Path,
     ) -> None:
+        self.data_dir = data_dir
         self.dashboard_url = dashboard_url
         self.get_downloads_dir = get_downloads_dir
         self.on_toggle_pause = on_toggle_pause
@@ -46,7 +49,7 @@ class SaveKitTray:
         self._icon: pystray.Icon | None = None
 
     def _open_panel(self, icon: pystray.Icon, item: pystray.MenuItem) -> None:
-        webbrowser.open(self.dashboard_url)
+        open_panel_window(self.dashboard_url, self.data_dir)
 
     def _open_downloads(self, icon: pystray.Icon, item: pystray.MenuItem) -> None:
         folder = self.get_downloads_dir()

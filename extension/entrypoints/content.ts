@@ -64,6 +64,9 @@ export default defineContentScript({
 
     const runtime = new AdapterRuntime(REGISTERED_ADAPTERS, bridge, enableUniversalHover);
     runtime.start();
+    // The video-overlay button runs on every site, also where a site adapter places its own
+    // button: site layouts change often and the overlay still finds the video.
+    enableUniversalHover();
 
     if (location.hostname.includes('youtube.com')) {
       const skipper = new YouTubeSponsorSkipper();

@@ -367,17 +367,23 @@ class YtDlpEngine:
         height_filter = f"[height<={height_match.group(1)}]" if height_match else ""
         wm_filter = "[format_note!*=?watermark]" if (platform == "tiktok" and options.preferNoWatermark) else ""
 
-        if options.codecPreference == "compatible":
-            return (
-                f"bestvideo{height_filter}{wm_filter}[vcodec^=avc1]+bestaudio[ext=m4a]/"
-                f"bestvideo{height_filter}{wm_filter}[ext=mp4]+bestaudio[ext=m4a]/"
-                f"bestvideo{height_filter}{wm_filter}+bestaudio/"
-                f"best{height_filter}{wm_filter}/best"
-            )
+        # "compatible" used to demand H.264 (bestvideo[vcodec^=avc1]); YouTube serves H.264 only up
+        # to 1080p, so 1440p/4K videos came down as 1080p. Resolution is now chosen first and H.264
+        # only wins between formats of the same resolution (see _format_sort).
         return (
             f"bestvideo{height_filter}{wm_filter}+bestaudio/"
             f"best{height_filter}{wm_filter}/best"
         )
+
+    @staticmethod
+    def _format_sort(options: DownloadOptions) -> list[str]:
+        """yt-dlp -S order: highest resolution and frame rate first, then codec. "compatible"
+        prefers H.264 + AAC when that costs nothing in resolution; "best" prefers AV1/VP9."""
+        if options.mode == "audio":
+            return []
+        if options.codecPreference == "compatible":
+            return ["res", "fps", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"]
+        return ["res", "fps", "hdr:12", "vcodec", "acodec"]
 
     def download(
         self,
@@ -478,6 +484,7 @@ class YtDlpEngine:
                 "progress_hooks": [_progress_hook],
                 "postprocessor_hooks": [_pp_hook],
                 "format": self._build_format_selector(options, platform),
+                "format_sort": self._format_sort(options),
                 "postprocessors": [],
             }
         )

@@ -29,7 +29,7 @@ def default_download_dir() -> Path:
 DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
     "youtube": {
         "mode": "video",
-        "quality": "1080p",
+        "quality": "best",
         "container": "mp4",
         "codecPreference": "compatible",
         "embedMetadata": True,
@@ -69,6 +69,8 @@ class UserSettings(BaseModel):
     autoStart: bool = True
     clipboardWatch: bool = False
     hoverButtonEnabled: bool = True
+    # Desktop toasts: "all" (also failures) | "completed" | "off"
+    notifications: str = Field(default="completed", pattern="^(all|completed|off)$")
     hoverButtonDisabledDomains: list[str] = Field(default_factory=list)
     useArchive: bool = True
     profileRateLimitDelaySec: float = Field(default=1.5, ge=0.0, le=30.0)

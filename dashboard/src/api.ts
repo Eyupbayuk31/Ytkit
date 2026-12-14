@@ -76,6 +76,8 @@ export interface UserSettings {
   clipboardWatch: boolean;
   hoverButtonEnabled: boolean;
   hoverButtonDisabledDomains: string[];
+  /** Desktop toasts: also failures | completed only | off */
+  notifications?: 'all' | 'completed' | 'off';
   useArchive: boolean;
   profileRateLimitDelaySec: number;
   presets: Record<string, Record<string, unknown>>;
@@ -128,9 +130,152 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   const resp = await fetch(path, { ...init, headers });
   if (!resp.ok) {
     const text = await resp.text().catch(() => resp.statusText);
-    throw new Error(text || `HTTP ${resp.status}`);
+    throw new ApiError(resp.status, readableError(text) || `HTTP ${resp.status}`);
   }
   return (await resp.json()) as T;
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+/** FastAPI returns {"detail": "..."} or {"detail": [{msg}]}; show the human part, not raw JSON. */
+function readableError(text: string): string {
+  try {
+    const body = JSON.parse(text) as { detail?: unknown };
+    if (typeof body.detail === 'string') return body.detail;
+    if (Array.isArray(body.detail)) {
+      return body.detail.map((d) => (d && typeof d === 'object' && 'msg' in d ? String(d.msg) : String(d))).join(' · ');
+    }
+  } catch {
+    // not JSON
+  }
+  return text;
+}
+
+export interface MediaThumbnail {
+  url: string;
+  width: number | null;
+  height: number | null;
+}
+
+export interface MediaFormat {
+  formatId: string;
+  label: string;
+  ext: string;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  hdr: boolean;
+  vcodec: string | null;
+  acodec: string | null;
+  codecGroup: 'compatible' | 'best' | 'other';
+  filesizeApprox: number | null;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  watermarked: boolean;
+}
+
+export interface MediaAudioFormat {
+  formatId: string;
+  ext: string;
+  abr: number | null;
+  acodec: string | null;
+  filesizeApprox: number | null;
+}
+
+export interface MediaSubtitle {
+  lang: string;
+  name: string;
+  auto: boolean;
+  formats: string[];
+}
+
+export interface MediaItem {
+  index: number;
+  id: string | null;
+  title: string;
+  url: string;
+  mediaType: 'video' | 'audio' | 'image' | 'unknown';
+  thumbnail: string | null;
+  duration: number | null;
+  width: number | null;
+  height: number | null;
+  ext: string | null;
+}
+
+export interface MediaInfo {
+  url: string;
+  platform: string;
+  engine: string;
+  mediaType: 'video' | 'audio' | 'image' | 'mixed' | 'playlist';
+  title: string;
+  uploader: string | null;
+  uploadDate: string | null;
+  duration: number | null;
+  thumbnails: MediaThumbnail[];
+  formats: MediaFormat[];
+  audioFormats: MediaAudioFormat[];
+  subtitles: MediaSubtitle[];
+  chapters: Array<{ title: string; startTime: number; endTime: number }>;
+  items: MediaItem[];
+  requiresAuth: boolean;
+  authReason: string | null;
+  domain?: string | null;
+  watermarkWarning: string | null;
+}
+
+export type DownloadMode = 'video' | 'audio' | 'image' | 'thumbnail' | 'subtitle' | 'clip' | 'best';
+
+export interface DownloadOptionsInput {
+  mode: DownloadMode;
+  quality?: string;
+  formatId?: string | null;
+  container?: 'mp4' | 'mkv' | 'webm';
+  codecPreference?: 'compatible' | 'best';
+  audioFormat?: 'mp3' | 'm4a' | 'opus' | 'flac' | 'wav';
+  audioBitrate?: number;
+  imageFormat?: 'original' | 'jpg' | 'png' | 'webp';
+  subtitles?: string[];
+  autoSubtitles?: boolean;
+  embedSubtitles?: boolean;
+  subtitleFormat?: 'srt' | 'vtt';
+  clipStart?: number | null;
+  clipEnd?: number | null;
+  sponsorblockAction?: 'none' | 'remove' | 'mark';
+  sponsorblockCategories?: string[];
+  playlistRange?: string | null;
+  slideshowToVideo?: boolean;
+}
+
+export function isHttpUrl(text: string): boolean {
+  try {
+    const u = new URL(text.trim());
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function formatDuration(seconds?: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—';
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+/** Accepts "90", "1:30", "1:02:03". Returns seconds or null when empty/invalid. */
+export function parseTimecode(text: string): number | null {
+  const t = text.trim();
+  if (!t) return null;
+  const parts = t.split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
 }
 
 export function connectWebSocket(
@@ -147,7 +292,10 @@ export function connectWebSocket(
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
     socket = new WebSocket(wsUrl);
-    socket.onopen = () => onStateChange(true);
+    socket.onopen = () => {
+      onStateChange(true);
+      reportFocus();
+    };
     socket.onmessage = (ev) => {
       try {
         onEvent(JSON.parse(String(ev.data)) as Record<string, unknown>);
@@ -166,8 +314,21 @@ export function connectWebSocket(
     };
   };
 
+  // Tell the service whether this panel is in front, so it skips duplicate desktop toasts.
+  const reportFocus = () => {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(document.visibilityState === 'visible' && document.hasFocus() ? 'focus' : 'blur');
+    }
+  };
+  window.addEventListener('focus', reportFocus);
+  window.addEventListener('blur', reportFocus);
+  document.addEventListener('visibilitychange', reportFocus);
+
   open();
   return () => {
+    window.removeEventListener('focus', reportFocus);
+    window.removeEventListener('blur', reportFocus);
+    document.removeEventListener('visibilitychange', reportFocus);
     active = false;
     if (retryTimer) window.clearTimeout(retryTimer);
     socket?.close();
@@ -193,3 +354,40 @@ export function formatEta(seconds?: number | null): string {
   const s = Math.floor(seconds % 60);
   return m > 0 ? `${m}dk ${s}sn` : `${s}sn`;
 }
+
+export interface DetectedBrowser {
+  id: 'chrome' | 'edge' | 'brave';
+  name: string;
+  path: string;
+}
+
+/** First-run setup wizard state (GET /api/onboarding/status). Timestamps are epoch seconds. */
+export interface PairRequest {
+  id: string;
+  origin: string;
+  browser: string | null;
+  createdAt: number;
+}
+
+export interface OnboardingStatus {
+  engines: Record<string, EngineVersion>;
+  ffmpegInstalling: boolean;
+  extensionDir: string | null;
+  browsers: DetectedBrowser[];
+  extensionSeenAt: number | null;
+  extensionVersion: string | null;
+  pairedAt: number | null;
+  completedAt: number | null;
+  completedDownloads: number;
+}
+
+/** Human (Turkish) labels for job statuses. */
+export const STATUS_LABELS: Record<string, string> = {
+  queued: 'Kuyrukta',
+  downloading: 'İndiriliyor',
+  processing: 'İşleniyor',
+  paused: 'Duraklatıldı',
+  completed: 'Tamamlandı',
+  failed: 'Başarısız',
+  cancelled: 'İptal edildi',
+};

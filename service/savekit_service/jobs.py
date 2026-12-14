@@ -12,7 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
-from .autostart import notify_windows
 from .config import ServiceConfig
 from .db import Database, utc_now_iso
 from .engines.ffmpeg_manager import FFmpegManager
@@ -24,9 +23,32 @@ from .engines.ytdlp_engine import (
     detect_platform,
 )
 from .models import DownloadOptions, DownloadRequest
+from . import shell_open
+from .notifications import DownloadNotifier
 from .ws import ConnectionManager
 
 logger = logging.getLogger("savekit.jobs")
+
+
+ACTIVE_STATUSES = frozenset({"queued", "downloading", "processing", "paused"})
+
+
+def _final_size_fields(result: dict[str, Any]) -> dict[str, Any]:
+    paths = [Path(p) for p in (result.get("files") or [])] or (
+        [Path(result["outputPath"])] if result.get("outputPath") else []
+    )
+    total = 0
+    for p in paths:
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    return {"totalBytes": total, "downloadedBytes": total} if total else {}
+
+
+class JobStateError(Exception):
+    """The action does not fit the job's current status (HTTP 409)."""
 
 
 class JobManager:
@@ -42,7 +64,9 @@ class JobManager:
         engine_runner: Callable[..., dict[str, Any]] | None = None,
         cookie_resolver: Callable[[str | None], Any] | None = None,
         auto_updater: Callable[[], bool] | None = None,
+        notifier: DownloadNotifier | None = None,
     ) -> None:
+        self.notifier = notifier
         self.config = config
         self.db = db
         self.ws = ws
@@ -57,6 +81,12 @@ class JobManager:
         self._cancel_events: dict[str, threading.Event] = {}
         self._pause_events: dict[str, threading.Event] = {}
         self._global_paused = False
+        self._started: set[str] = set()  # jobs a worker has picked up (others still wait in the queue)
+        interrupted = db.fail_interrupted_jobs(
+            "SaveKit kapandığında yarım kaldı. Tekrar indir ile yeniden başlatabilirsin."
+        )
+        if interrupted:
+            logger.info("Marked %d interrupted job(s) from a previous run as failed", interrupted)
 
     def shutdown(self) -> None:
         with self._lock:
@@ -117,6 +147,13 @@ class JobManager:
         pause_ev: threading.Event,
     ) -> None:
         last_emit = 0.0
+        with self._lock:
+            if cancel_ev.is_set():
+                # Cancelled while waiting in the queue: never start it.
+                self._cancel_events.pop(job_id, None)
+                self._pause_events.pop(job_id, None)
+                return
+            self._started.add(job_id)
 
         def progress_cb(data: dict[str, Any]) -> None:
             nonlocal last_emit
@@ -174,7 +211,12 @@ class JobManager:
                 self.ws.broadcast_threadsafe({"type": "job.failed", "jobId": job_id, "error": msg, "job": updated})
                 return
 
-        self.db.update_job(job_id, status="downloading", stage="starting", progress=0.0)
+        self.db.update_job(
+            job_id,
+            status="paused" if pause_ev.is_set() else "downloading",
+            stage="paused" if pause_ev.is_set() else "starting",
+            progress=0.0,
+        )
 
         cookie_ctx = self.cookie_resolver(cookies_ref) if self.cookie_resolver else None
 
@@ -231,14 +273,13 @@ class JobManager:
                 watermarkWarning=result.get("watermarkWarning"),
                 completedAt=utc_now_iso(),
                 error=None,
+                # Progress only knows the last stream it fetched (often the audio track): record what
+                # actually landed on disk.
+                **_final_size_fields(result),
             )
             self.ws.broadcast_threadsafe({"type": "job.completed", "jobId": job_id, "job": updated})
-            if updated and result.get("outputPath"):
-                notify_windows(
-                    "SaveKit · İndirme tamamlandı",
-                    str(updated.get("title") or Path(result["outputPath"]).name),
-                    file_path=Path(result["outputPath"]),
-                )
+            if updated and result.get("outputPath") and self.notifier:
+                self.notifier.completed(updated)
             logger.info("Job %s completed via %s -> %s", job_id, result.get("engine"), result.get("outputPath"))
         except DownloadCancelledError as exc:
             updated = self.db.update_job(job_id, status="cancelled", stage="cancelled", error=str(exc))
@@ -290,6 +331,11 @@ class JobManager:
             with self._lock:
                 self._cancel_events.pop(job_id, None)
                 self._pause_events.pop(job_id, None)
+                self._started.discard(job_id)
+            if self.notifier:
+                final = self.db.get_job(job_id)
+                if final and final.get("status") == "failed":
+                    self.notifier.failed(final)
 
     def _execute_with_retry(
         self,
@@ -311,22 +357,38 @@ class JobManager:
                     return fn(cookiefile)
             raise
 
+    def _live_status(self, job_id: str) -> str:
+        return "downloading" if job_id in self._started else "queued"
+
     def pause(self, job_id: str) -> dict[str, Any] | None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        if job["status"] not in ACTIVE_STATUSES or job["status"] == "paused":
+            raise JobStateError("Yalnızca bekleyen veya indirilen bir iş duraklatılabilir.")
         with self._lock:
             ev = self._pause_events.get(job_id)
-            if ev:
-                ev.set()
+            if not ev:
+                raise JobStateError("Bu iş artık çalışmıyor.")
+            ev.set()
         updated = self.db.update_job(job_id, status="paused", stage="paused")
         if updated:
             self.ws.broadcast_threadsafe({"type": "job.paused", "jobId": job_id, "job": updated})
         return updated
 
     def resume(self, job_id: str) -> dict[str, Any] | None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        if job["status"] != "paused":
+            raise JobStateError("Yalnızca duraklatılmış bir iş devam ettirilebilir.")
         with self._lock:
             ev = self._pause_events.get(job_id)
-            if ev:
-                ev.clear()
-        updated = self.db.update_job(job_id, status="downloading", stage="downloading")
+            if not ev:
+                raise JobStateError("Bu iş artık çalışmıyor; Tekrar indir'i kullan.")
+            ev.clear()
+            status_ = self._live_status(job_id)
+        updated = self.db.update_job(job_id, status=status_, stage=status_)
         if updated:
             self.ws.broadcast_threadsafe({"type": "job.resumed", "jobId": job_id, "job": updated})
         return updated
@@ -344,10 +406,16 @@ class JobManager:
             self._global_paused = False
             for job_id, ev in self._pause_events.items():
                 ev.clear()
-                self.db.update_job(job_id, status="downloading", stage="downloading")
+                status_ = self._live_status(job_id)
+                self.db.update_job(job_id, status=status_, stage=status_)
         self.ws.broadcast_threadsafe({"type": "queue.state", "paused": False})
 
     def cancel(self, job_id: str) -> dict[str, Any] | None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        if job["status"] not in ACTIVE_STATUSES:
+            raise JobStateError("Bu iş zaten bitmiş; iptal edilecek bir şey yok.")
         with self._lock:
             ev = self._cancel_events.get(job_id)
             if ev:
@@ -360,6 +428,15 @@ class JobManager:
             self.ws.broadcast_threadsafe({"type": "job.cancelled", "jobId": job_id, "job": updated})
         return updated
 
+    def delete(self, job_id: str) -> bool:
+        """Delete the record; a job that is still running is cancelled first (files are kept)."""
+        job = self.db.get_job(job_id)
+        if not job:
+            return False
+        if job["status"] in ACTIVE_STATUSES:
+            self.cancel(job_id)
+        return self.db.delete_job(job_id)
+
     def retry(self, job_id: str) -> dict[str, Any] | None:
         existing = self.db.get_job(job_id)
         if not existing:
@@ -368,27 +445,51 @@ class JobManager:
         req = DownloadRequest(url=existing["url"], options=opts, title=existing.get("title"))
         return self.enqueue(req)
 
-    def open_folder(self, job_id: str) -> Path:
+    def _job_paths(self, job_id: str) -> tuple[Path | None, list[Path]]:
+        """The job's output path and files, all checked to be inside the download folder."""
         job = self.db.get_job(job_id)
         if not job:
             raise FileNotFoundError("İş bulunamadı.")
-        target_str = job.get("outputPath")
-        if not target_str:
-            raise FileNotFoundError("Bu iş için çıktı yolu kayıtlı değil.")
-        target = Path(target_str).resolve()
-        settings = self.db.get_settings()
-        root = Path(settings.downloadDir).expanduser().resolve()
-        try:
-            target.relative_to(root)
-        except ValueError as exc:
-            raise PermissionError("İndirme klasörü dışındaki dizin açılamaz.") from exc
+        root = Path(self.db.get_settings().downloadDir).expanduser().resolve()
 
-        if target.is_file():
-            subprocess.Popen(["explorer.exe", f"/select,{target}"])
-        elif target.is_dir():
-            subprocess.Popen(["explorer.exe", str(target)])
-        elif target.parent.exists():
-            subprocess.Popen(["explorer.exe", str(target.parent)])
+        def inside(p: str) -> Path:
+            path = Path(p).resolve()
+            try:
+                path.relative_to(root)
+            except ValueError as exc:
+                raise PermissionError("İndirme klasörü dışındaki dizin açılamaz.") from exc
+            return path
+
+        output = inside(job["outputPath"]) if job.get("outputPath") else None
+        files = [inside(f) for f in job.get("outputFiles") or []]
+        if output is None and not files:
+            raise FileNotFoundError("Bu iş için çıktı yolu kayıtlı değil.")
+        return output, files
+
+    def open_folder(self, job_id: str) -> Path:
+        output, files = self._job_paths(job_id)
+        existing = [p for p in ([output] if output else []) + files if p.exists()]
+        if existing:
+            target = existing[0]
         else:
-            raise FileNotFoundError("İndirilen dosya artık mevcut değil.")
+            # The file was moved/deleted: still show the folder it was in, if that is left.
+            parent = (output or files[0]).parent
+            if not parent.exists():
+                raise FileNotFoundError("İndirilen dosya artık mevcut değil.")
+            target = parent
+        shell_open.reveal(target)
         return target
+
+    def open_file(self, job_id: str) -> Path:
+        """Play/view the downloaded media with the default app (media files only)."""
+        output, files = self._job_paths(job_id)
+        candidates = ([output] if output and output.is_file() else []) + files
+        if output and output.is_dir():
+            candidates += sorted(p for p in output.iterdir() if p.is_file())
+        media = [p for p in candidates if p.is_file() and shell_open.is_media(p)]
+        if not media:
+            if any(p.exists() for p in candidates):
+                raise PermissionError("Yalnızca video, ses ve görsel dosyaları açılabilir.")
+            raise FileNotFoundError("İndirilen dosya artık mevcut değil.")
+        shell_open.open_default(media[0])
+        return media[0]

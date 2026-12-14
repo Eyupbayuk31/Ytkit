@@ -113,3 +113,37 @@ def test_path_traversal_and_filename_sanitization(tmp_path: Path):
 
     with pytest.raises(ValueError):
         resolve_safe_output_path(tmp_path, ["..", "escape.txt"])
+
+
+def test_windowless_start_gets_stdio_streams(monkeypatch):
+    """pythonw.exe (desktop shortcut) has no stdout/stderr; uvicorn's log setup crashed on that."""
+    import sys
+
+    from savekit_service import main as main_mod
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    main_mod._ensure_std_streams()
+    assert sys.stdout is not None and sys.stderr is not None
+    import uvicorn
+
+    uvicorn.Config("savekit_service.app:create_app", log_level="info")  # must not raise
+
+
+def test_private_network_preflight_allowed_only_for_extension(client):
+    """Chrome sends a Private Network Access preflight before an extension reaches 127.0.0.1."""
+    client, _ = client
+    headers = {
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type,x-savekit-token",
+        "Access-Control-Request-Private-Network": "true",
+    }
+    ok = client.options(
+        "/api/info", headers={**headers, "Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"}
+    )
+    assert ok.status_code == 200
+    assert ok.headers.get("access-control-allow-private-network") == "true"
+
+    web = client.options("/api/info", headers={**headers, "Origin": "https://evil.example"})
+    assert web.status_code == 400
+    assert "access-control-allow-origin" not in web.headers  # the browser blocks it

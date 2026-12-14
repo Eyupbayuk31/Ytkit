@@ -77,14 +77,23 @@ export function detectDocumentTheme(): ThemeMode {
   if (colorScheme.includes('dark') && !colorScheme.includes('light')) {
     return 'dark';
   }
-  const bg = getComputedStyle(document.body || html).backgroundColor;
-  const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-  if (match) {
-    const r = Number(match[1]);
-    const g = Number(match[2]);
-    const b = Number(match[3]);
-    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    return luminance < 0.45 ? 'dark' : 'light';
+  // body first, then html: the first one with a real (non-transparent) background decides.
+  // YouTube's body is transparent - read as black, light pages got white-on-white buttons.
+  for (const el of [document.body, html]) {
+    const lum = el ? backgroundLuminance(getComputedStyle(el).backgroundColor) : null;
+    if (lum !== null) return lum < 0.45 ? 'dark' : 'light';
   }
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+/** Luminance 0..1 of a CSS colour, or null when it is (nearly) transparent. */
+export function backgroundLuminance(color: string): number | null {
+  const match = color.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+%?))?/);
+  if (!match) return null;
+  if (match[4] !== undefined) {
+    const alpha = match[4].endsWith('%') ? Number(match[4].slice(0, -1)) / 100 : Number(match[4]);
+    if (alpha < 0.5) return null;
+  }
+  const [r, g, b] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 }

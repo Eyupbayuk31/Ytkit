@@ -1,4 +1,28 @@
-import { DownloadOptions, MediaInfo } from '../lib/types';
+import { DownloadOptions, FormatInfo, MediaInfo } from '../lib/types';
+
+/**
+ * Formats shown for a codec choice. "Uyumlu" no longer hides AV1/VP9: YouTube has H.264 only up
+ * to 1080p, so hiding them capped 1440p/4K videos at 1080p. Each resolution appears once, as H.264
+ * when there is one, otherwise as the AV1/VP9 version (tagged).
+ */
+export function visibleFormats(formats: FormatInfo[], codecPref: 'compatible' | 'best'): FormatInfo[] {
+  if (codecPref === 'best') return formats;
+  const byKey = new Map<string, FormatInfo>();
+  for (const f of formats) {
+    const key = `${f.height ?? f.label}|${f.fps && f.fps >= 50 ? 'hfr' : ''}|${f.hdr ? 'hdr' : ''}`;
+    const cur = byKey.get(key);
+    if (!cur || (cur.codecGroup !== 'compatible' && f.codecGroup === 'compatible')) byKey.set(key, f);
+  }
+  return [...byKey.values()];
+}
+
+function codecTag(f: FormatInfo): string {
+  const vc = (f.vcodec || '').toLowerCase();
+  if (vc.startsWith('av01')) return 'AV1';
+  if (vc.startsWith('vp9') || vc.startsWith('vp09')) return 'VP9';
+  if (vc.startsWith('hev') || vc.startsWith('hvc')) return 'HEVC';
+  return '';
+}
 
 type TabKey = 'video' | 'audio' | 'image' | 'thumbnail' | 'subtitle' | 'clip' | 'playlist';
 
@@ -62,14 +86,35 @@ const POPOVER_CSS = `
   box-shadow: 0 22px 48px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.25);
 }
 .sk-head {
+  position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding: 14px 16px 10px;
+  padding: 16px 16px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
+/* Grip: the header is the drag handle (double-click puts the window back next to the button). */
+.sk-head::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 34px;
+  height: 4px;
+  margin-left: -17px;
+  border-radius: 2px;
+  background: var(--border);
+  transition: background-color 140ms ease;
+}
+.sk-head:hover::before { background: var(--muted); }
+.sk-pop[data-dragging="true"] .sk-head { cursor: grabbing; }
+.sk-pop[data-dragging="true"] { box-shadow: 0 26px 56px rgba(0, 0, 0, 0.28), 0 2px 10px rgba(0, 0, 0, 0.1); }
+.sk-pop[data-dragging="true"][data-theme="dark"] { box-shadow: 0 28px 60px rgba(0, 0, 0, 0.6), 0 2px 10px rgba(0, 0, 0, 0.3); }
 .sk-title {
   margin: 0;
   font-size: 14px;
@@ -261,6 +306,26 @@ function formatTime(sec: number): string {
 
 let activePopoverCleanup: (() => void) | null = null;
 
+/** Where the user last dropped the window (viewport px). Loaded once so opening stays synchronous. */
+const POS_KEY = 'savekitPopoverPos';
+let savedPos: { left: number; top: number } | null = null;
+try {
+  chrome.storage?.local.get(POS_KEY).then((r) => {
+    const p = r?.[POS_KEY] as { left?: unknown; top?: unknown } | undefined;
+    if (p && typeof p.left === 'number' && typeof p.top === 'number') savedPos = { left: p.left, top: p.top };
+  });
+} catch {
+  // storage unavailable (tests): fall back to anchoring
+}
+
+function clampToViewport(left: number, top: number, width: number): { left: number; top: number } {
+  // Keep the header reachable: at least 120px of the window and its whole header stay on screen.
+  return {
+    left: Math.max(120 - width, Math.min(window.innerWidth - 120, left)),
+    top: Math.max(0, Math.min(window.innerHeight - 56, top)),
+  };
+}
+
 export function closeActivePopover(): void {
   activePopoverCleanup?.();
   activePopoverCleanup = null;
@@ -287,12 +352,60 @@ export function openDownloadPopover(ctx: PopoverContext): void {
   // Position anchored near trigger with origin-aware transform-origin
   const rect = ctx.anchor.getBoundingClientRect();
   const popWidth = 376;
-  const left = Math.max(12, Math.min(window.innerWidth - popWidth - 12, rect.left));
+  const anchoredLeft = Math.max(12, Math.min(window.innerWidth - popWidth - 12, rect.left));
   const openAbove = rect.bottom + 380 > window.innerHeight && rect.top > 320;
-  const top = openAbove ? Math.max(12, rect.top - 420) : Math.min(window.innerHeight - 160, rect.bottom + 8);
-  host.style.left = `${left}px`;
-  host.style.top = `${top}px`;
-  pop.style.transformOrigin = openAbove ? 'bottom left' : 'top left';
+  const anchoredTop = openAbove ? Math.max(12, rect.top - 420) : Math.min(window.innerHeight - 160, rect.bottom + 8);
+  const start = savedPos ? clampToViewport(savedPos.left, savedPos.top, popWidth) : { left: anchoredLeft, top: anchoredTop };
+  host.style.left = `${start.left}px`;
+  host.style.top = `${start.top}px`;
+  pop.style.transformOrigin = savedPos ? 'top center' : openAbove ? 'bottom left' : 'top left';
+
+  // Drag by the header. The host is moved with transform while dragging (no layout work per
+  // frame); on release the offset is folded into left/top and remembered for next time.
+  let base = { ...start };
+  let drag: { id: number; x: number; y: number; dx: number; dy: number } | null = null;
+  const isControl = (el: EventTarget | null) =>
+    el instanceof Element && Boolean(el.closest('button, select, input, a, label, textarea'));
+  pop.addEventListener('pointerdown', (e) => {
+    const head = (e.target as Element | null)?.closest?.('.sk-head');
+    if (!head || e.button !== 0 || isControl(e.target)) return;
+    e.preventDefault();
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
+    (head as HTMLElement).setPointerCapture(e.pointerId);
+    pop.dataset.dragging = 'true';
+  });
+  pop.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const target = clampToViewport(base.left + e.clientX - drag.x, base.top + e.clientY - drag.y, pop.offsetWidth || popWidth);
+    drag.dx = target.left - base.left;
+    drag.dy = target.top - base.top;
+    host.style.transform = `translate3d(${drag.dx}px, ${drag.dy}px, 0)`;
+  });
+  const endDrag = (e: PointerEvent) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const moved = Math.abs(drag.dx) + Math.abs(drag.dy) > 2;
+    base = { left: base.left + drag.dx, top: base.top + drag.dy };
+    drag = null;
+    host.style.transform = '';
+    host.style.left = `${base.left}px`;
+    host.style.top = `${base.top}px`;
+    delete pop.dataset.dragging;
+    if (moved) {
+      savedPos = { ...base };
+      void chrome.storage?.local.set({ [POS_KEY]: savedPos }).catch(() => {});
+    }
+  };
+  pop.addEventListener('pointerup', endDrag);
+  pop.addEventListener('pointercancel', endDrag);
+  pop.addEventListener('dblclick', (e) => {
+    if (!(e.target as Element | null)?.closest?.('.sk-head') || isControl(e.target)) return;
+    // Back next to the button, and forget the saved spot.
+    base = { left: anchoredLeft, top: anchoredTop };
+    host.style.left = `${base.left}px`;
+    host.style.top = `${base.top}px`;
+    savedPos = null;
+    void chrome.storage?.local.remove(POS_KEY).catch(() => {});
+  });
 
   document.documentElement.appendChild(host);
 
@@ -468,10 +581,7 @@ export function openDownloadPopover(ctx: PopoverContext): void {
     }
 
     if (activeTab === 'video') {
-      const fmts = m.formats.filter((f) =>
-        codecPref === 'compatible' ? f.codecGroup !== 'best' || m.formats.length <= 3 : true,
-      );
-      const list = fmts.length > 0 ? fmts : m.formats;
+      const list = visibleFormats(m.formats, codecPref);
       bodyHtml += `
         <div class="sk-row">
           <label class="sk-label">Kapsayıcı</label>
@@ -493,6 +603,7 @@ export function openDownloadPopover(ctx: PopoverContext): void {
               const tags = [
                 f.fps && f.fps >= 50 ? `${Math.round(f.fps)}fps` : '',
                 f.hdr ? 'HDR' : '',
+                f.codecGroup !== 'compatible' ? codecTag(f) : '',
                 f.watermarked ? 'Filigran' : '',
               ]
                 .filter(Boolean)
@@ -689,6 +800,16 @@ export function openDownloadPopover(ctx: PopoverContext): void {
     });
     pop.querySelector('#sk-codec')?.addEventListener('change', (e) => {
       codecPref = (e.target as HTMLSelectElement).value as 'compatible' | 'best';
+      if (info) {
+        // Keep the chosen resolution, picking that resolution's format for the new codec choice.
+        const list = visibleFormats(info.formats, codecPref);
+        const prevHeight = info.formats.find((x) => x.formatId === selectedFormatId)?.height;
+        const next = list.find((x) => x.height === prevHeight) || list[0];
+        if (next) {
+          selectedFormatId = next.formatId;
+          selectedQuality = next.label;
+        }
+      }
       renderMain();
     });
     pop.querySelector('#sk-sb')?.addEventListener('change', (e) => {
@@ -798,9 +919,11 @@ export function openDownloadPopover(ctx: PopoverContext): void {
         return;
       }
       info = res;
-      if (res.formats[0]) {
-        selectedFormatId = res.formats[0].formatId;
-        selectedQuality = res.formats[0].label;
+      const top = visibleFormats(res.formats, codecPref)[0];
+      if (top) {
+        // Highest resolution first (the list is sorted best-first by the service).
+        selectedFormatId = top.formatId;
+        selectedQuality = top.label;
       }
       if (res.mediaType === 'audio') activeTab = 'audio';
       else if (res.mediaType === 'image') activeTab = 'image';
