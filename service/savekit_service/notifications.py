@@ -164,6 +164,20 @@ def build_failed_xml(job: dict[str, Any]) -> str:
     )
 
 
+def build_clipboard_xml(url: str, platform: str) -> str:
+    short_url = url if len(url) <= 120 else url[:117] + "…"
+    return (
+        "<toast>"
+        "<visual><binding template=\"ToastGeneric\">"
+        "<text>Desteklenen bağlantı kopyalandı</text>"
+        f"<text hint-maxLines=\"2\">{escape(short_url)}</text>"
+        f"<text>{escape(platform_name(platform))} · SaveKit panelinden indirebilirsin</text>"
+        "<text placement=\"attribution\">SaveKit</text>"
+        "</binding></visual>"
+        "</toast>"
+    )
+
+
 def send_toast(xml: str) -> None:
     """Show a toast through WinRT from a hidden PowerShell (no extra Python dependency)."""
     if sys.platform != "win32" or os.environ.get("SAVEKIT_NO_NOTIFY") == "1":
@@ -241,6 +255,14 @@ class DownloadNotifier:
             self._send(build_failed_xml(job))
         except Exception as exc:
             logger.debug("Failed toast skipped: %s", exc)
+
+    def clipboard_detected(self, url: str, platform: str) -> None:
+        if self._mode() == "off":
+            return
+        try:
+            self._send(build_clipboard_xml(url, platform))
+        except Exception as exc:
+            logger.debug("Clipboard toast skipped: %s", exc)
 
     def test(self) -> None:
         """Settings page "Test bildirimi": always shown regardless of mode."""

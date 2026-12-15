@@ -7,31 +7,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import UserSettings
+from .config import UserSettings, upgrade_settings_dict
+from .migrations import run_migrations
 
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-# The first YouTube quick-download preset capped downloads at 1080p H.264. Stored copies of exactly
-# that default are upgraded to "best"; a preset the user changed is left alone.
-_OLD_YOUTUBE_PRESET = {
-    "mode": "video",
-    "quality": "1080p",
-    "container": "mp4",
-    "codecPreference": "compatible",
-    "embedMetadata": True,
-    "embedThumbnail": True,
-}
-
-
-def _upgrade_presets(settings: UserSettings) -> bool:
-    yt = settings.presets.get("youtube")
-    if yt == _OLD_YOUTUBE_PRESET:
-        settings.presets["youtube"] = {**yt, "quality": "best"}
-        return True
-    return False
 
 
 class Database:
@@ -116,6 +97,7 @@ class Database:
                 );
                 """
             )
+        run_migrations(self.db_path)
 
     def get_settings(self) -> UserSettings:
         with self._lock, self._connect() as conn:
@@ -124,9 +106,10 @@ class Database:
                 defaults = UserSettings()
                 self.save_settings(defaults)
                 return defaults
-            data = json.loads(row["value"])
-            settings = UserSettings.model_validate(data)
-            if _upgrade_presets(settings):
+            raw = json.loads(row["value"])
+            upgraded, changed = upgrade_settings_dict(raw)
+            settings = UserSettings.model_validate(upgraded)
+            if changed:
                 self.save_settings(settings)
             return settings
 
@@ -262,6 +245,7 @@ class Database:
         ]
 
     def _row_to_job(self, row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
         output_path = row["output_path"]
         output_files = json.loads(row["output_files"]) if row["output_files"] else []
         file_exists: bool | None = None
@@ -270,6 +254,8 @@ class Database:
                 file_exists = Path(output_path).exists()
             elif output_files:
                 file_exists = any(Path(f).exists() for f in output_files)
+        raw_tags = row["tags"] if "tags" in keys else None
+        tags = json.loads(raw_tags) if raw_tags else []
         return {
             "id": row["id"],
             "url": row["url"],
@@ -292,6 +278,17 @@ class Database:
             "options": json.loads(row["options_json"]) if row["options_json"] else {},
             "error": row["error"],
             "watermarkWarning": row["watermark_warning"],
+            "priority": int(row["priority"]) if "priority" in keys and row["priority"] is not None else 0,
+            "attempts": int(row["attempts"]) if "attempts" in keys and row["attempts"] is not None else 0,
+            "scheduledAt": row["scheduled_at"] if "scheduled_at" in keys else None,
+            "source": (row["source"] or "api") if "source" in keys else "api",
+            "subscriptionId": row["subscription_id"] if "subscription_id" in keys else None,
+            "parentId": row["parent_id"] if "parent_id" in keys else None,
+            "mediaId": row["media_id"] if "media_id" in keys else None,
+            "duration": row["duration"] if "duration" in keys else None,
+            "thumbnailUrl": row["thumbnail_url"] if "thumbnail_url" in keys else None,
+            "fileHash": row["file_hash"] if "file_hash" in keys else None,
+            "tags": tags,
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
             "completedAt": row["completed_at"],
@@ -305,17 +302,50 @@ class Database:
         platform: str,
         title: str | None,
         options: dict[str, Any],
+        priority: int = 0,
+        scheduled_at: str | None = None,
+        source: str = "api",
+        subscription_id: str | None = None,
+        parent_id: str | None = None,
+        media_id: str | None = None,
+        duration: float | None = None,
+        thumbnail_url: str | None = None,
+        tags: list[str] | None = None,
+        status: str = "queued",
+        stage: str = "queued",
     ) -> dict[str, Any]:
         now = utc_now_iso()
+        tags_json = json.dumps(tags, ensure_ascii=False) if tags else None
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO jobs (
                     id, url, platform, title, status, stage, progress,
-                    options_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'queued', 'queued', 0, ?, ?, ?)
+                    options_json, priority, attempts, scheduled_at, source,
+                    subscription_id, parent_id, media_id, duration, thumbnail_url,
+                    tags, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (job_id, url, platform, title, json.dumps(options, ensure_ascii=False), now, now),
+                (
+                    job_id,
+                    url,
+                    platform,
+                    title,
+                    status,
+                    stage,
+                    json.dumps(options, ensure_ascii=False),
+                    int(priority),
+                    scheduled_at,
+                    source or "api",
+                    subscription_id,
+                    parent_id,
+                    media_id,
+                    duration,
+                    thumbnail_url,
+                    tags_json,
+                    now,
+                    now,
+                ),
             )
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row_to_job(row)
@@ -353,6 +383,18 @@ class Database:
             "outputFiles": "output_files",
             "error": "error",
             "watermarkWarning": "watermark_warning",
+            "priority": "priority",
+            "attempts": "attempts",
+            "scheduledAt": "scheduled_at",
+            "source": "source",
+            "subscriptionId": "subscription_id",
+            "parentId": "parent_id",
+            "mediaId": "media_id",
+            "duration": "duration",
+            "thumbnailUrl": "thumbnail_url",
+            "fileHash": "file_hash",
+            "tags": "tags",
+            "options": "options_json",
             "completedAt": "completed_at",
         }
         sets: list[str] = ["updated_at = ?"]
@@ -361,7 +403,7 @@ class Database:
             col = column_map.get(key)
             if not col:
                 continue
-            if key in ("engineAttempts", "outputFiles") and not isinstance(value, str):
+            if key in ("engineAttempts", "outputFiles", "tags", "options") and value is not None and not isinstance(value, str):
                 value = json.dumps(value, ensure_ascii=False)
             sets.append(f"{col} = ?")
             vals.append(value)

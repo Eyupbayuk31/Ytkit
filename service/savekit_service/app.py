@@ -10,15 +10,21 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from . import __version__
 from .autostart import is_autostart_enabled, set_autostart
-from .config import ServiceConfig, UserSettings
+from .clipboard_watch import ClipboardEvent, ClipboardWatcher
+from .config import (
+    ServiceConfig,
+    UserSettings,
+    format_settings_validation_errors,
+    merge_settings_patch,
+)
 from .cookies import EphemeralCookieVault
 from .db import Database
 from .engines.ffmpeg_manager import FFmpegManager
@@ -144,6 +150,24 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         auto_updater=updater.quick_auto_update_for_retry,
         notifier=notifier,
     )
+
+    def _on_clipboard_detected(ev: ClipboardEvent) -> None:
+        ws_manager.broadcast_threadsafe({"type": "clipboard.detected", **ev.to_dict()})
+        if ev.action == "queue":
+            cur_settings = db.get_settings()
+            preset = ev.platform if ev.platform in cur_settings.presets else None
+            try:
+                clean_url = validate_public_url(ev.url)
+                jobs.enqueue(DownloadRequest(url=clean_url, preset=preset, source="clipboard"))
+            except ValueError as exc:
+                logger.warning("Clipboard URL rejected by SSRF check: %s", exc)
+        elif ev.action == "notify":
+            notifier.clipboard_detected(ev.url, ev.platform)
+
+    clipboard_watcher = ClipboardWatcher(
+        on_detected=_on_clipboard_detected,
+        get_action=lambda: db.get_settings().clipboardAction,
+    )
     started_at = time.monotonic()
 
     async def _background_scheduler() -> None:
@@ -185,7 +209,10 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         sched_task: asyncio.Task[None] | None = None
         if os.environ.get("SAVEKIT_DISABLE_SCHEDULER") != "1":
             sched_task = asyncio.create_task(_background_scheduler())
+        if db.get_settings().clipboardWatch:
+            clipboard_watcher.start()
         yield
+        clipboard_watcher.stop()
         if sched_task:
             sched_task.cancel()
             try:
@@ -213,6 +240,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.updater = updater
     app.state.health_monitor = health_monitor
     app.state.jobs = jobs
+    app.state.clipboard_watcher = clipboard_watcher
     app.state.log_file = log_file
     app.state.started_at = started_at
 
@@ -220,7 +248,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origin_regex=ALLOWED_ORIGIN_RE.pattern,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-SaveKit-Token"],
         # Chrome asks extensions/pages before they reach 127.0.0.1 (Private Network Access preflight).
         # Starlette rejects that by default, so the extension saw "Failed to fetch". Origins are still
@@ -596,17 +624,47 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             "adapters": db.list_adapter_reports(),
         }
 
-    @app.put("/api/settings")
-    async def put_settings(
-        body: UserSettings,
-        _: str = Depends(require_token),
-    ) -> dict[str, Any]:
+    def _apply_settings_update(patch: dict[str, Any]) -> dict[str, Any] | JSONResponse:
         prev = db.get_settings()
-        saved = db.save_settings(body)
+        merged = merge_settings_patch(prev, patch)
+        try:
+            validated = UserSettings.model_validate(merged)
+        except ValidationError as exc:
+            summary, fields = format_settings_validation_errors(exc)
+            return JSONResponse(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                content={"detail": summary, "fields": fields},
+            )
+        saved = db.save_settings(validated)
         autostart_msg = None
         if prev.autoStart != saved.autoStart and os.environ.get("SAVEKIT_SKIP_OS_TASKS") != "1":
             _, autostart_msg = set_autostart(saved.autoStart)
+        if prev.clipboardWatch != saved.clipboardWatch:
+            clipboard_watcher.set_enabled(saved.clipboardWatch)
         return {"settings": saved.model_dump(), "autostartMessage": autostart_msg}
+
+    @app.put("/api/settings")
+    async def put_settings(
+        body: dict[str, Any] = Body(...),
+        _: str = Depends(require_token),
+    ):
+        return _apply_settings_update(body)
+
+    @app.patch("/api/settings")
+    async def patch_settings(
+        body: dict[str, Any] = Body(...),
+        _: str = Depends(require_token),
+    ):
+        return _apply_settings_update(body)
+
+    @app.get("/api/clipboard/recent")
+    async def get_clipboard_recent(_: str = Depends(require_token)) -> dict[str, Any]:
+        settings = db.get_settings()
+        return {
+            "items": clipboard_watcher.recent(),
+            "watching": clipboard_watcher.enabled,
+            "action": settings.clipboardAction,
+        }
 
     @app.get("/api/updates/status")
     async def get_updates_status(_: str = Depends(require_token)) -> dict[str, Any]:

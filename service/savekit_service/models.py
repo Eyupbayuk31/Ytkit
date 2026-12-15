@@ -125,6 +125,9 @@ class DownloadOptions(BaseModel):
     preferNoWatermark: bool = True
 
 
+JobSource = Literal["panel", "extension", "clipboard", "subscription", "cli", "import", "api"]
+
+
 class DownloadRequest(BaseModel):
     url: str
     preset: str | None = None
@@ -132,6 +135,12 @@ class DownloadRequest(BaseModel):
     items: list[int] | None = None
     cookiesRef: str | None = None
     title: str | None = None
+    source: JobSource = "api"
+    priority: int = Field(default=0, ge=-10, le=10)
+    scheduledAt: str | None = None
+    subscriptionId: str | None = None
+    parentId: str | None = None
+    tags: list[str] = Field(default_factory=list)
 
 
 class CookieItem(BaseModel):
@@ -175,6 +184,17 @@ class JobRecord(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
     watermarkWarning: str | None = None
+    priority: int = 0
+    attempts: int = 0
+    scheduledAt: str | None = None
+    source: str = "api"
+    subscriptionId: str | None = None
+    parentId: str | None = None
+    mediaId: str | None = None
+    duration: float | None = None
+    thumbnailUrl: str | None = None
+    fileHash: str | None = None
+    tags: list[str] = Field(default_factory=list)
     createdAt: str
     updatedAt: str
     completedAt: str | None = None

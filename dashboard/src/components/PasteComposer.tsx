@@ -291,8 +291,8 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
     setSubmitting(true);
     try {
       const payload = fallback
-        ? { url, options: { mode: 'best' } }
-        : { url, title: info?.title, ...(() => { const b = buildOptions(); return { options: b.options, items: b.items }; })() };
+        ? { url, source: 'panel', options: { mode: 'best' } }
+        : { url, source: 'panel', title: info?.title, ...(() => { const b = buildOptions(); return { options: b.options, items: b.items }; })() };
       const res = await apiRequest<{ job: JobRecord }>('/api/download', { method: 'POST', body: JSON.stringify(payload) });
       toast({ kind: 'ok', title: 'Kuyruğa eklendi', body: info?.title || url });
       onQueued(res.job ?? null);

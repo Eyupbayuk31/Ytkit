@@ -114,6 +114,34 @@ export interface JobSummary {
   etaSeconds?: number | null;
   outputPath?: string | null;
   error?: string | null;
+  priority?: number;
+  attempts?: number;
+  scheduledAt?: string | null;
+  source?: string;
+  subscriptionId?: string | null;
+  parentId?: string | null;
+  mediaId?: string | null;
+  duration?: number | null;
+  thumbnailUrl?: string | null;
+  tags?: string[];
+}
+
+export interface UserSettings {
+  settingsVersion?: number;
+  downloadDir: string;
+  filenameTemplate: string;
+  maxConcurrent: number;
+  rateLimitBps: number | null;
+  autoStart: boolean;
+  clipboardWatch: boolean;
+  clipboardAction?: 'notify' | 'queue' | 'panel';
+  hoverButtonEnabled: boolean;
+  hoverButtonDisabledDomains: string[];
+  notifications?: 'all' | 'completed' | 'off';
+  useArchive: boolean;
+  profileRateLimitDelaySec: number;
+  presets: Record<string, Record<string, unknown>>;
+  sponsorblock: Record<string, string>;
 }
 
 export interface DetectedStream {

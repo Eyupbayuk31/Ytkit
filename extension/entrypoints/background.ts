@@ -232,6 +232,7 @@ export default defineBackground(() => {
         method: 'POST',
         body: JSON.stringify({
           url: targetUrl,
+          source: 'extension',
           options: { mode: info.mediaType === 'image' ? 'image' : 'best' },
         }),
       });
@@ -349,6 +350,7 @@ export default defineBackground(() => {
             method: 'POST',
             body: JSON.stringify({
               url: msg.url,
+              source: 'extension',
               preset: msg.preset ?? null,
               options: (msg.options as DownloadOptions) || { mode: 'best' },
               items: msg.items ?? null,

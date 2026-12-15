@@ -48,6 +48,17 @@ export interface JobRecord {
   fileExists: boolean | null;
   error: string | null;
   watermarkWarning: string | null;
+  priority?: number;
+  attempts?: number;
+  scheduledAt?: string | null;
+  source?: 'panel' | 'extension' | 'clipboard' | 'subscription' | 'cli' | 'import' | 'api' | string;
+  subscriptionId?: string | null;
+  parentId?: string | null;
+  mediaId?: string | null;
+  duration?: number | null;
+  thumbnailUrl?: string | null;
+  fileHash?: string | null;
+  tags?: string[];
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -68,12 +79,14 @@ export interface AdapterReport {
 }
 
 export interface UserSettings {
+  settingsVersion?: number;
   downloadDir: string;
   filenameTemplate: string;
   maxConcurrent: number;
   rateLimitBps: number | null;
   autoStart: boolean;
   clipboardWatch: boolean;
+  clipboardAction?: 'notify' | 'queue' | 'panel';
   hoverButtonEnabled: boolean;
   hoverButtonDisabledDomains: string[];
   /** Desktop toasts: also failures | completed only | off */

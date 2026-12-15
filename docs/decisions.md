@@ -99,3 +99,9 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 - İndirme penceresi "Uyumlu" seçiliyken AV1/VP9 biçimlerini gizlemiyor: her çözünürlük bir kez görünür (varsa H.264, yoksa VP9/AV1 etiketiyle), en yüksek çözünürlük varsayılan seçilir; codec değişince seçili çözünürlük korunur.
 - Tamamlanan işin boyutu diskteki dosyalardan yazılır (ilerleme yalnızca son inen akışı, çoğu zaman ses parçasını biliyordu: 513 MB'lık dosya 18.6 MB görünüyordu).
 - Testler indirmeleri geçici klasöre yazar (`conftest.py` `SAVEKIT_DOWNLOAD_DIR`); daha önce kullanıcının İndirilenler\SaveKit klasörüne bozuk `recovered.mp4` bırakıyordu.
+
+## ADR-021: Veritabanı Göç Sistemi, Ayar Sürümleme ve Olay Tabanlı Pano İzleme (F13)
+- **Göç sistemi (`migrations.py`):** Şema sürümü `settings` tablosunda `meta:schema_version` ve `PRAGMA user_version` ile senkron tutulur. Bekleyen göç varsa önce SQLite backup API ile `backups/db-<tarih>.sqlite` yedeği alınır (son 5 korunur), ardından her göç açık `BEGIN IMMEDIATE ... COMMIT` işlemi içinde uygulanır; hata durumunda geri alınır ve servis yarım şemayla açılmaz.
+- **Kısmi ayar güncelleme (`PUT`/`PATCH /api/settings`):** Panel ve eklenti birbirinin ayarını ezmesin diye kısmi gövdeler mevcut ayarlarla birleştirilir (`presets` ve `sponsorblock` alt anahtarları korunur). `settingsVersion` ile eski şema yükseltmeleri merkezi hale getirildi. Doğrulama hataları alan bazlı Türkçe mesajlarla (`fields`) 422 döner.
+- **Pano izleme (`clipboard_watch.py`):** Ayar kapalıyken pano hiç okunmaz. Açıkken Windows'ta `AddClipboardFormatListener` ile olay tabanlı (yoklamasız) dinlenir; her URL SSRF doğrulamasından geçer ve 60 sn tekrar engellemesi uygulanır. Davranış `clipboardAction` (`notify` | `panel` | `queue`) ile seçilir.
+- **API belge kapsama testi:** `test_api_doc_coverage.py` her `/api/*` yolunun `docs/api.md` içinde belgelendiğini otomatik doğrular.

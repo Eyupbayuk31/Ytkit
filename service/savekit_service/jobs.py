@@ -114,6 +114,12 @@ class JobManager:
             platform=platform,
             title=request.title or request.url,
             options=options.model_dump(),
+            priority=request.priority,
+            scheduled_at=request.scheduledAt,
+            source=request.source,
+            subscription_id=request.subscriptionId,
+            parent_id=request.parentId,
+            tags=request.tags,
         )
         cancel_ev = threading.Event()
         pause_ev = threading.Event()
@@ -268,6 +274,9 @@ class JobManager:
                 engineAttempts=result.get("engineAttempts", []),
                 title=result.get("title"),
                 uploader=result.get("uploader"),
+                mediaId=result.get("id"),
+                duration=result.get("duration"),
+                thumbnailUrl=result.get("thumbnail"),
                 outputPath=result.get("outputPath"),
                 outputFiles=result.get("files", []),
                 watermarkWarning=result.get("watermarkWarning"),

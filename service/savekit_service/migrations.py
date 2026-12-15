@@ -1,0 +1,169 @@
+"""Sequential SQLite schema migrations with pre-migration backup and atomic rollback."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+logger = logging.getLogger("savekit.migrations")
+
+MigrationFn = Callable[[sqlite3.Connection], None]
+
+MAX_PRE_MIGRATION_BACKUPS = 5
+
+
+class MigrationError(RuntimeError):
+    """Raised when a schema migration fails and has been rolled back."""
+
+
+def _existing_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return {row[1] for row in rows}
+
+
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    if column not in _existing_columns(conn, table):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def migrate_v2_job_fields(conn: sqlite3.Connection) -> None:
+    """F13.5: Extend jobs table with queue priority, retry, scheduling, source, hierarchy, and metadata columns."""
+    columns: list[tuple[str, str]] = [
+        ("priority", "INTEGER NOT NULL DEFAULT 0"),
+        ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ("scheduled_at", "TEXT"),
+        ("source", "TEXT DEFAULT 'api'"),
+        ("subscription_id", "TEXT"),
+        ("parent_id", "TEXT"),
+        ("media_id", "TEXT"),
+        ("duration", "REAL"),
+        ("thumbnail_url", "TEXT"),
+        ("file_hash", "TEXT"),
+        ("tags", "TEXT"),
+    ]
+    for col, ddl in columns:
+        _add_column_if_missing(conn, "jobs", col, ddl)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs (status, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_platform ON jobs (platform)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_parent ON jobs (parent_id)")
+
+
+MIGRATIONS: list[tuple[int, MigrationFn]] = [
+    (2, migrate_v2_job_fields),
+]
+
+
+def latest_schema_version(migrations: list[tuple[int, MigrationFn]] | None = None) -> int:
+    items = migrations if migrations is not None else MIGRATIONS
+    return max((ver for ver, _ in items), default=1)
+
+
+def get_schema_version(conn: sqlite3.Connection) -> int:
+    """Read schema version from settings('meta:schema_version'), falling back to PRAGMA user_version (min 1)."""
+    row = conn.execute("SELECT value FROM settings WHERE key = 'meta:schema_version'").fetchone()
+    if row is not None:
+        try:
+            return max(1, int(row[0]))
+        except (TypeError, ValueError):
+            pass
+    user_ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    return max(1, int(user_ver or 0))
+
+
+def _set_schema_version(conn: sqlite3.Connection, version: int) -> None:
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('meta:schema_version', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (str(version),),
+    )
+    conn.execute(f"PRAGMA user_version = {int(version)}")
+
+
+def backup_database(db_path: Path, backups_dir: Path | None = None, keep: int = MAX_PRE_MIGRATION_BACKUPS) -> Path | None:
+    """Create a consistent SQLite snapshot in backups/db-<timestamp>.sqlite and prune old snapshots."""
+    if not db_path.exists() or db_path.stat().st_size == 0:
+        return None
+    target_dir = backups_dir or (db_path.parent / "backups")
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    dest = target_dir / f"db-{stamp}.sqlite"
+    src = sqlite3.connect(db_path)
+    dst = sqlite3.connect(dest)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+    existing = sorted(target_dir.glob("db-*.sqlite"), key=lambda p: p.name, reverse=True)
+    for old in existing[keep:]:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            pass
+    logger.info("Pre-migration DB backup saved to %s", dest)
+    return dest
+
+
+def run_migrations(
+    db_path: Path,
+    *,
+    migrations: list[tuple[int, MigrationFn]] | None = None,
+    backups_dir: Path | None = None,
+) -> list[int]:
+    """Apply pending migrations in order. Returns list of applied version numbers."""
+    plan = sorted(migrations if migrations is not None else MIGRATIONS, key=lambda pair: pair[0])
+    conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
+    try:
+        conn.execute("PRAGMA foreign_keys=ON;")
+        current = get_schema_version(conn)
+        pending = [(ver, fn) for ver, fn in plan if ver > current]
+        if not pending:
+            # Ensure meta:schema_version is persisted even on fresh v1-only runs.
+            row = conn.execute("SELECT value FROM settings WHERE key = 'meta:schema_version'").fetchone()
+            if row is None:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    _set_schema_version(conn, current)
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+            return []
+    finally:
+        conn.close()
+
+    # Take backup before altering the schema.
+    backup_database(db_path, backups_dir=backups_dir)
+
+    applied: list[int] = []
+    conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
+    try:
+        conn.execute("PRAGMA foreign_keys=ON;")
+        for version, fn in pending:
+            logger.info("Applying database migration v%d (%s)", version, getattr(fn, "__name__", "migration"))
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                fn(conn)
+                _set_schema_version(conn, version)
+                conn.execute("COMMIT")
+                applied.append(version)
+            except Exception as exc:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                logger.critical(
+                    "Database migration v%d failed and was rolled back: %s",
+                    version,
+                    exc,
+                    exc_info=True,
+                )
+                raise MigrationError(f"Veritabanı göçü v{version} başarısız oldu: {exc}") from exc
+    finally:
+        conn.close()
+    return applied

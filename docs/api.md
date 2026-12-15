@@ -3,48 +3,59 @@
 - **Taban URL:** `http://127.0.0.1:48721` (yalnızca loopback, `SAVEKIT_PORT` ile değiştirilebilir)
 - **WebSocket:** `ws://127.0.0.1:48721/ws?token=<TOKEN>`
 - **Kimlik Doğrulama:** `X-SaveKit-Token: <TOKEN>` başlığı.
-  - `/api/health` temel sağlık ve sürüm özetini döner; tam sistem/iş/ayar/çerez uç noktaları geçerli token gerektirir.
+  - `/api/health` temel sağlık ve sürüm özetini döner; diğer sistem/iş/ayar/çerez uç noktaları (eşleştirme ve eklenti selamı hariç) geçerli token gerektirir.
   - Token ilk kurulumda rastgele üretilir (`secrets.token_urlsafe(32)`) ve `%LOCALAPPDATA%\SaveKit\config.json` içinde saklanır.
-- **CORS:** Yalnızca `chrome-extension://<id>`, `moz-extension://<id>` ve `http://127.0.0.1:<port>` origin'lerine izin verilir.
+- **CORS:** Yalnızca `chrome-extension://<id>`, `moz-extension://<id>` ve `http://127.0.0.1:<port>` origin'lerine izin verilir (`allow_private_network=True`).
 - **URL Güvenliği (SSRF):** Yalnızca `http://` ve `https://` kabul edilir. `localhost`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `::1`, `fc00::/7`, `fe80::/10` ve `file://` reddedilir (`400 Bad Request`).
 
 ---
 
-## 1. Sistem & Sağlık
+## 1. Sistem, Sağlık, Eşleştirme & Kurulum Sihirbazı
 
 ### `GET /api/health`
 Servis durumunu, motor sürümlerini, platform sağlık matrisini ve kuyruk özetini döner.
 
-```json
-{
-  "status": "ok",
-  "service": "savekit",
-  "version": "0.1.0",
-  "uptimeSeconds": 12.4,
-  "engines": {
-    "yt_dlp": { "installed": true, "version": "2026.12.13.nightly", "path": "..." },
-    "gallery_dl": { "installed": true, "version": "1.29.0", "path": "..." },
-    "ffmpeg": { "installed": true, "version": "7.1", "path": "..." },
-    "deno": { "installed": true, "version": "2.x", "path": "..." },
-    "curl_cffi": { "installed": true, "version": "0.10.x" },
-    "yt_dlp_ejs": { "installed": true, "version": "0.x" }
-  },
-  "platforms": {
-    "youtube": { "status": "green", "checkedAt": "2026-12-13T12:00:00Z", "latencyMs": 410, "message": null },
-    "tiktok": { "status": "unknown", "checkedAt": null, "latencyMs": null, "message": "Henüz test edilmedi" }
-  },
-  "queue": {
-    "active": 0,
-    "queued": 0,
-    "paused": false,
-    "completed": 0,
-    "failed": 0
-  }
-}
-```
+### `POST /api/pair/code`
+Panelden tek kullanımlık 6 haneli eşleştirme kodu üretir (TTL: 180 sn). Token gerektirir.
 
-### `POST /api/pair/code` (Panel/Yerel) & `POST /api/pair/exchange` (Eklenti)
-Eklentinin kurulum sonrası tek kullanımlık 6 haneli kodla token eşleştirmesi yapmasını sağlar.
+### `POST /api/pair/exchange`
+Eklentinin 6 haneli kodu token ile değiştirmesini sağlar.
+
+### `POST /api/pair/request`
+Eşleşmemiş eklentinin tek tıkla eşleştirme isteği açmasını sağlar (yalnızca eklenti origin'i; token gerektirmez, tek başına yetki vermez).
+
+### `POST /api/pair/poll`
+Eklentinin `requestId` + `secret` ile onayı uzun yoklamayla (≤20 sn) beklemesini sağlar (yalnızca eklenti origin'i).
+
+### `GET /api/pair/requests`
+Bekleyen tek tıkla eşleştirme isteklerini listeler.
+
+### `POST /api/pair/requests/{request_id}/{decision}`
+Bekleyen eşleştirme isteğini onaylar (`approve`) veya reddeder (`deny`).
+
+### `POST /api/extension/hello`
+Eklenti kurulduğunu ve sürüm/tarayıcı bilgisini bildirir (token gerektirmez, yalnızca eklenti origin'i, hassas veri dönmez).
+
+### `POST /api/extension/open-panel`
+Eklentinin yerel panel penceresini açmasını tetikler (token'lı URL yalnızca yerel tarayıcı sürecine gider, 3 sn hız sınırı).
+
+### `GET /api/onboarding/status`
+İlk kurulum sihirbazının motor, tarayıcı, eklenti ve eşleştirme durum özetini döner.
+
+### `POST /api/onboarding/open-extensions`
+Belirtilen tarayıcının uzantılar sayfasını açar (`{ "browser": "chrome" | "edge" | "brave" }`).
+
+### `POST /api/onboarding/reveal-extension`
+Derlenmiş eklenti klasörünü Windows Gezgini'nde gösterir.
+
+### `POST /api/onboarding/install-ffmpeg`
+Taşınabilir FFmpeg kurulumunu arka planda başlatır.
+
+### `POST /api/onboarding/complete`
+İlk kurulum sihirbazını tamamlandı olarak işaretler.
+
+### `POST /api/notifications/test`
+Windows masaüstü test bildirimi gönderir.
 
 ---
 
@@ -53,193 +64,104 @@ Eklentinin kurulum sonrası tek kullanımlık 6 haneli kodla token eşleştirmes
 ### `POST /api/info`
 URL için medya metadata'sını motor yönlendirici üzerinden çıkarır.
 
-**İstek:**
-```json
-{
-  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-  "cookiesRef": null,
-  "hint": null
-}
-```
+**İstek:** `{ "url": "https://...", "cookiesRef": null, "hint": null }`
 
-**Yanıt (`200 OK`):**
-```json
-{
-  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-  "platform": "youtube",
-  "engine": "yt-dlp",
-  "engineAttempts": [
-    { "engine": "yt-dlp", "ok": true, "error": null }
-  ],
-  "mediaType": "video",
-  "title": "Örnek Video",
-  "uploader": "Kanal Adı",
-  "uploadDate": "20261213",
-  "duration": 212,
-  "thumbnails": [
-    { "url": "https://...", "width": 1280, "height": 720 }
-  ],
-  "formats": [
-    {
-      "formatId": "137+140",
-      "label": "1080p",
-      "ext": "mp4",
-      "width": 1920,
-      "height": 1080,
-      "fps": 60,
-      "hdr": false,
-      "vcodec": "avc1",
-      "acodec": "mp4a",
-      "codecGroup": "compatible",
-      "filesizeApprox": 42150400,
-      "hasVideo": true,
-      "hasAudio": true,
-      "watermarked": false
-    }
-  ],
-  "audioFormats": [
-    { "formatId": "251", "ext": "opus", "abr": 160, "filesizeApprox": 4200000 }
-  ],
-  "subtitles": [
-    { "lang": "tr", "name": "Türkçe", "auto": false, "formats": ["srt", "vtt"] }
-  ],
-  "chapters": [
-    { "title": "Giriş", "startTime": 0, "endTime": 35 }
-  ],
-  "items": [],
-  "requiresAuth": false,
-  "authReason": null,
-  "watermarkWarning": null
-}
-```
-
-**Hata (`401 / 403` gerektiren içerik):**
-`requiresAuth: true`, `authReason: "login_required" | "age_restricted" | "forbidden"`, `domain: "instagram.com"`.
+**Hata (`requiresAuth: true`):** `authReason: "login_required" | "age_restricted" | "forbidden"`, `domain: "instagram.com"`.
 
 ---
 
-## 3. Çerez Köprüsü (Geçici & İzole)
+## 3. Çerez Köprüsü & Site İzinleri
 
 ### `POST /api/cookies`
-Eklentiden yalnızca ilgili alan adına ait çerezleri alır, kısa ömürlü (`TTL = 300sn`) bir `cookiesRef` döner. Netscape cookie dosyasına yalnızca indirme/info anında yazılır, işlem bitince silinir.
+Eklentiden yalnızca ilgili alan adına ait çerezleri alır, kısa ömürlü (`TTL = 300 sn`) bir `cookiesRef` döner. DB'ye ve loglara asla yazılmaz.
 
-**İstek:**
-```json
-{
-  "domain": "instagram.com",
-  "cookies": [
-    {
-      "domain": ".instagram.com",
-      "path": "/",
-      "secure": true,
-      "httpOnly": true,
-      "expirationDate": 1799999999,
-      "name": "sessionid",
-      "value": "..."
-    }
-  ]
-}
-```
+### `GET /api/permissions`
+Kayıtlı site çerez izinlerini listeler.
 
-**Yanıt:**
-```json
-{
-  "cookiesRef": "ck_9f81a2...",
-  "domain": "instagram.com",
-  "expiresAt": "2026-12-13T12:20:00Z"
-}
-```
+### `PUT /api/permissions/{domain}`
+Bir alan adı için çerez politikasını (`always` | `deny`) günceller.
+
+### `DELETE /api/permissions/{domain}`
+Tek alan adının çerez iznini siler.
+
+### `DELETE /api/permissions`
+Tüm site çerez izinlerini ve bellekteki geçici çerezleri temizler.
 
 ---
 
-## 4. İndirme & Kuyruk
+## 4. İndirme, Kuyruk & Dosya İşlemleri
 
 ### `POST /api/download`
-Yeni bir indirme işi kuyruğa alır.
+Yeni bir indirme işini kuyruğa ekler (`202 Accepted`).
 
-**İstek:**
-```json
-{
-  "url": "https://www.youtube.com/watch?v=...",
-  "preset": null,
-  "options": {
-    "mode": "video",
-    "quality": "1080p",
-    "formatId": null,
-    "container": "mp4",
-    "codecPreference": "compatible",
-    "audioFormat": "mp3",
-    "audioBitrate": 320,
-    "embedThumbnail": true,
-    "embedMetadata": true,
-    "subtitles": ["tr"],
-    "embedSubtitles": false,
-    "subtitleFormat": "srt",
-    "clipStart": null,
-    "clipEnd": null,
-    "sponsorblockAction": "none",
-    "slideshowToVideo": false,
-    "useArchive": true,
-    "playlistRange": null,
-    "rateLimitBps": null
-  },
-  "items": null,
-  "cookiesRef": null
-}
-```
-
-**Yanıt (`202 Accepted`):**
-```json
-{
-  "job": {
-    "id": "job_01...",
-    "url": "...",
-    "platform": "youtube",
-    "title": "...",
-    "status": "queued",
-    "engine": null,
-    "progress": 0,
-    "stage": "queued",
-    "createdAt": "..."
-  }
-}
-```
+Ek alanlar (F13.5): `source` (`panel|extension|clipboard|subscription|cli|import|api`), `priority` (`-10..10`), `scheduledAt`, `subscriptionId`, `parentId`, `tags`.
 
 ### `GET /api/jobs`
-Aktif, kuyruktaki ve geçmiş işleri listeler (`?status=active|completed|failed|all&platform=...&q=...&limit=50`).
+Aktif, kuyruktaki ve geçmiş işleri listeler (`?status=active|completed|failed|all&platform=...&q=...&limit=100`).
 
-### `POST /api/jobs/{id}/pause`
-### `POST /api/jobs/{id}/resume`
-### `POST /api/jobs/{id}/cancel`
-### `POST /api/jobs/{id}/retry`
+### `POST /api/jobs/{job_id}/pause`
+Bekleyen veya indirilen işi duraklatır (aksi durumda `409`).
+
+### `POST /api/jobs/{job_id}/resume`
+Duraklatılmış işi devam ettirir (aksi durumda `409`).
+
+### `POST /api/jobs/{job_id}/cancel`
+Bitmemiş işi iptal eder (aksi durumda `409`).
+
+### `POST /api/jobs/{job_id}/retry`
+Mevcut işin seçenekleriyle yeni bir indirme işi kuyruğa ekler (`202 Accepted`).
+
+### `DELETE /api/jobs/{job_id}`
+İş kaydını veritabanından siler (aktifse önce iptal eder; dosyalar korunur).
+
+### `POST /api/queue/pause`
+Tüm aktif ve bekleyen kuyruğu duraklatır.
+
+### `POST /api/queue/resume`
+Duraklatılmış kuyruğu devam ettirir.
+
+### `GET /api/archive`
+İndirme arşivindeki kayıt sayısını ve son 200 girdiyi döner.
+
+### `DELETE /api/archive`
+yt-dlp ve gallery-dl indirme arşiv dosyalarını sıfırlar.
 
 ### `POST /api/open-folder`
-İndirilen dosyanın klasörünü Windows Gezgini'nde dosyayı seçili açar (`explorer /select,<path>`).
-```json
-{ "jobId": "job_01..." }
-```
+İndirilen dosyanın klasörünü Windows Gezgini'nde dosyayı seçili açar (`{ "jobId": "job_..." }`).
+
+### `POST /api/open-file`
+İndirilen medya dosyasını (yalnızca indirme klasöründeki video/ses/görsel; çalıştırılabilir dosyalar reddedilir) varsayılan uygulamayla açar (`{ "jobId": "job_..." }`).
 
 ---
 
-## 5. Ayarlar, İzinler, Güncellemeler & Loglar
+## 5. Ayarlar, Pano İzleme, Güncellemeler & Loglar
 
-### `GET /api/settings` & `PUT /api/settings`
-İndirme klasörü, dosya adı şablonu, eş zamanlı indirme sayısı, hız sınırı, otomatik başlatma, platform presetleri, site çerez izinleri, pano izleme ve adaptör sağlık raporları.
+### `GET /api/settings`
+`UserSettings`, site izinleri ve adaptör raporlarını döner.
 
-### `DELETE /api/permissions` & `DELETE /api/permissions/{domain}`
-Tüm site çerez izinlerini veya tek alan adını iptal eder.
+### `PUT /api/settings`
+Ayarları günceller (kısmi alan gönderimi desteklenir, mevcut ayarlarla birleştirilir). Geçersiz alanlar `422` + alan bazlı Türkçe hata mesajları (`detail`, `fields`) döner.
 
-### `POST /api/updates/check` & `POST /api/updates/run`
-Motor güncelleme kontrolü ve güvenli güncelleme (yedek + smoke test + geri alma).
+### `PATCH /api/settings`
+Ayarları kısmi olarak birleştirerek günceller (`presets` ve `sponsorblock` alt anahtarları korunur).
+
+### `GET /api/clipboard/recent`
+Pano izleyici durumunu (`watching`, `action`) ve son algılanan en fazla 50 desteklenen bağlantıyı (`items`) döner.
+
+### `GET /api/updates/status`
+Motor sürümleri, son güncelleme durumu ve otomatik başlatma kaydını döner.
+
+### `POST /api/updates/run`
+Güvenli motor güncellemesini (yedek + smoke test + geri alma) çalıştırır (`{ "includeFfmpeg": false }`).
 
 ### `POST /api/health/platforms/run`
-Platform sağlık testini manuel tetikler.
+Platform sağlık testini manuel tetikler (`{ "platforms": null }`).
+
+### `POST /api/adapters/report`
+Eklenti bir site adaptöründe seçici kırılması tespit ettiğinde panele bildirir.
 
 ### `GET /api/logs`
 Dönen servis loglarını (çerezler asla yazılmaz) son `limit` satır olarak döner.
-
-### `POST /api/adapters/report`
-Eklenti bir site adaptöründe seçici kırılması tespit ettiğinde panele bildirmek için çağırır.
 
 ---
 
@@ -247,21 +169,9 @@ Eklenti bir site adaptöründe seçici kırılması tespit ettiğinde panele bil
 
 Sunucu aşağıdaki JSON olaylarını yayınlar:
 
-```json
-{
-  "type": "job.progress",
-  "jobId": "job_01...",
-  "status": "downloading",
-  "stage": "downloading",
-  "engine": "yt-dlp",
-  "progress": 42.6,
-  "downloadedBytes": 18240000,
-  "totalBytes": 42800000,
-  "speedBps": 6200000,
-  "etaSeconds": 4,
-  "itemIndex": 1,
-  "itemTotal": 1
-}
-```
-
-Diğer olay türleri: `job.created`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`, `update.status`, `health.updated`, `adapter.warning`, `queue.state`.
+- `connected`, `pong`
+- `job.created`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`
+- `queue.state`
+- `clipboard.detected` (`{ url, platform, detectedAt, action }`)
+- `pair.requests`, `onboarding.updated`
+- `update.status`, `health.updated`, `adapter.warning`

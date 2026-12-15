@@ -4,9 +4,22 @@ import json
 import os
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+CURRENT_SETTINGS_VERSION = 2
+
+# The first YouTube quick-download preset capped downloads at 1080p H.264. Stored copies of exactly
+# that default are upgraded to "best"; a preset the user changed is left alone.
+_OLD_YOUTUBE_PRESET = {
+    "mode": "video",
+    "quality": "1080p",
+    "container": "mp4",
+    "codecPreference": "compatible",
+    "embedMetadata": True,
+    "embedThumbnail": True,
+}
 
 
 def default_data_dir() -> Path:
@@ -62,12 +75,14 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
 
 
 class UserSettings(BaseModel):
+    settingsVersion: int = Field(default=CURRENT_SETTINGS_VERSION, ge=1)
     downloadDir: str = Field(default_factory=lambda: str(default_download_dir()))
     filenameTemplate: str = "{platform}/{uploader}/{date}_{title}.{ext}"
     maxConcurrent: int = Field(default=3, ge=1, le=8)
-    rateLimitBps: int | None = None
+    rateLimitBps: int | None = Field(default=None, ge=0)
     autoStart: bool = True
     clipboardWatch: bool = False
+    clipboardAction: Literal["notify", "queue", "panel"] = "notify"
     hoverButtonEnabled: bool = True
     # Desktop toasts: "all" (also failures) | "completed" | "off"
     notifications: str = Field(default="completed", pattern="^(all|completed|off)$")
@@ -89,6 +104,111 @@ class UserSettings(BaseModel):
             "music_offtopic": "off",
         }
     )
+
+
+def upgrade_settings_dict(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Upgrade stored settings dictionaries from older schema versions to CURRENT_SETTINGS_VERSION."""
+    data = json.loads(json.dumps(raw))
+    changed = False
+
+    version = int(data.get("settingsVersion") or 1)
+    if version < 2:
+        presets = data.get("presets")
+        if isinstance(presets, dict) and presets.get("youtube") == _OLD_YOUTUBE_PRESET:
+            presets["youtube"] = {**presets["youtube"], "quality": "best"}
+            changed = True
+        if "clipboardAction" not in data:
+            data["clipboardAction"] = "notify"
+            changed = True
+        data["settingsVersion"] = 2
+        changed = True
+    else:
+        # Still upgrade exact legacy YouTube default if it somehow survived
+        presets = data.get("presets")
+        if isinstance(presets, dict) and presets.get("youtube") == _OLD_YOUTUBE_PRESET:
+            presets["youtube"] = {**presets["youtube"], "quality": "best"}
+            changed = True
+
+    if data.get("settingsVersion") != CURRENT_SETTINGS_VERSION:
+        data["settingsVersion"] = CURRENT_SETTINGS_VERSION
+        changed = True
+
+    return data, changed
+
+
+def merge_settings_patch(current: UserSettings, patch: dict[str, Any]) -> dict[str, Any]:
+    """Merge a partial settings payload onto current settings without clobbering unrelated keys."""
+    merged = current.model_dump()
+    for key, value in patch.items():
+        if key == "presets" and isinstance(value, dict) and isinstance(merged.get("presets"), dict):
+            next_presets = {**merged["presets"]}
+            for plat, pval in value.items():
+                if isinstance(pval, dict) and isinstance(next_presets.get(plat), dict):
+                    next_presets[plat] = {**next_presets[plat], **pval}
+                else:
+                    next_presets[plat] = pval
+            merged["presets"] = next_presets
+        elif key == "sponsorblock" and isinstance(value, dict) and isinstance(merged.get("sponsorblock"), dict):
+            merged["sponsorblock"] = {**merged["sponsorblock"], **value}
+        else:
+            merged[key] = value
+    return merged
+
+
+_FIELD_LABELS_TR: dict[str, str] = {
+    "settingsVersion": "Ayar sürümü",
+    "downloadDir": "İndirme klasörü",
+    "filenameTemplate": "Dosya adı şablonu",
+    "maxConcurrent": "Eş zamanlı indirme sayısı",
+    "rateLimitBps": "Hız sınırı",
+    "autoStart": "Otomatik başlatma",
+    "clipboardWatch": "Pano izleme",
+    "clipboardAction": "Pano eylemi",
+    "hoverButtonEnabled": "Video üzeri indir düğmesi",
+    "notifications": "Masaüstü bildirimleri",
+    "hoverButtonDisabledDomains": "Devre dışı alan adları",
+    "useArchive": "İndirme arşivi",
+    "profileRateLimitDelaySec": "Profil bekleme süresi",
+    "presets": "Platform hazır ayarları",
+    "sponsorblock": "SponsorBlock ayarları",
+}
+
+
+def format_settings_validation_errors(exc: ValidationError) -> tuple[str, dict[str, str]]:
+    """Convert Pydantic ValidationError into field-keyed Turkish messages."""
+    fields: dict[str, str] = {}
+    parts: list[str] = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err.get("loc", ())) or "settings"
+        root_field = str(err["loc"][0]) if err.get("loc") else loc
+        label = _FIELD_LABELS_TR.get(root_field, loc)
+        err_type = err.get("type", "")
+        ctx = err.get("ctx") or {}
+        if err_type == "greater_than_equal":
+            msg = f"{label} en az {ctx.get('ge')} olmalıdır."
+        elif err_type == "less_than_equal":
+            msg = f"{label} en fazla {ctx.get('le')} olmalıdır."
+        elif err_type in ("literal_error", "string_pattern_mismatch"):
+            expected = ctx.get("expected") or ctx.get("pattern")
+            msg = f"{label} için geçersiz değer{f' ({expected})' if expected else ''}."
+        elif err_type in ("int_parsing", "int_type"):
+            msg = f"{label} geçerli bir tam sayı olmalıdır."
+        elif err_type in ("float_parsing", "float_type"):
+            msg = f"{label} geçerli bir sayı olmalıdır."
+        elif err_type in ("bool_parsing", "bool_type"):
+            msg = f"{label} yalnızca açık veya kapalı (bool) olabilir."
+        elif err_type in ("string_type",):
+            msg = f"{label} metin olmalıdır."
+        elif err_type in ("list_type",):
+            msg = f"{label} liste olmalıdır."
+        elif err_type in ("dict_type",):
+            msg = f"{label} nesne olmalıdır."
+        else:
+            msg = f"{label}: geçersiz değer ({err.get('msg', 'doğrulama hatası')})."
+        fields[loc] = msg
+        parts.append(msg)
+    summary = " · ".join(parts) if parts else "Ayar doğrulaması başarısız."
+    return summary, fields
 
 
 class ServiceConfig:

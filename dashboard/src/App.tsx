@@ -326,6 +326,26 @@ export function App() {
           void refreshSetup();
         } else if (type === 'pair.requests') {
           setPairRequests(Array.isArray(ev.requests) ? (ev.requests as PairRequest[]) : []);
+        } else if (type === 'clipboard.detected' && typeof ev.url === 'string') {
+          const detectedUrl = ev.url;
+          const action = String(ev.action || 'notify');
+          if (action === 'panel') {
+            setPage('queue');
+            setPendingUrl(detectedUrl);
+          } else if (action === 'notify') {
+            toast({
+              kind: 'info',
+              title: 'Pano bağlantısı algılandı',
+              body: detectedUrl,
+              action: {
+                label: 'İncele',
+                onClick: () => {
+                  setPage('queue');
+                  setPendingUrl(detectedUrl);
+                },
+              },
+            });
+          }
         } else if (type === 'health.updated' || type === 'update.status' || type === 'adapter.warning') {
           void refreshAll();
         }
@@ -1159,7 +1179,7 @@ export function App() {
                     <div className="switch-row">
                       <div>
                         <div style={{ fontWeight: 500 }}>Pano izleme (varsayılan kapalı)</div>
-                        <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>Desteklenen bir bağlantı kopyalandığında indirme bildirimi önerir.</div>
+                        <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>Desteklenen bir bağlantı kopyalandığında otomatik algılar.</div>
                       </div>
                       <Switch
                         checked={settings.clipboardWatch}
@@ -1167,6 +1187,25 @@ export function App() {
                         label="Pano izleme"
                       />
                     </div>
+                    {settings.clipboardWatch ? (
+                      <div className="switch-row">
+                        <div>
+                          <div style={{ fontWeight: 500 }}>Pano algılama davranışı</div>
+                          <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>Bağlantı kopyalandığında yapılacak işlem.</div>
+                        </div>
+                        <Segmented
+                          name="clipboard-action"
+                          size="sm"
+                          value={settings.clipboardAction ?? 'notify'}
+                          onChange={(v) => setSettings({ ...settings, clipboardAction: v })}
+                          options={[
+                            { value: 'notify', label: 'Bildir' },
+                            { value: 'panel', label: 'Panelde incele' },
+                            { value: 'queue', label: 'Kuyruğa ekle' },
+                          ]}
+                        />
+                      </div>
+                    ) : null}
                   </div>
 
                   <div className="panel" style={{ marginTop: 16 }}>
