@@ -37,6 +37,7 @@ from .onboarding import OnboardingState
 from .notifications import DownloadNotifier, ensure_icon, register_app_identity
 from .models import CookieUploadRequest, DownloadRequest, InfoRequest, OpenFolderRequest
 from .platform_health import PlatformHealthMonitor
+from .scheduler import QueueScheduler
 from .security import ALLOWED_ORIGIN_RE, PairingManager, PairRequests, require_token, validate_public_url
 from .updater import EngineUpdater
 from .ws import ConnectionManager
@@ -118,6 +119,36 @@ class HealthRunRequest(BaseModel):
     platforms: list[str] | None = None
 
 
+class JobPriorityRequest(BaseModel):
+    priority: int
+
+
+class JobMoveRequest(BaseModel):
+    position: str | int
+
+
+class JobReorderRequest(BaseModel):
+    ids: list[str]
+
+
+class JobScheduleRequest(BaseModel):
+    at: str
+
+
+class JobRateLimitRequest(BaseModel):
+    bps: int | None = None
+
+
+class JobBulkRequest(BaseModel):
+    ids: list[str]
+    action: str
+    value: Any = None
+
+
+class JobClearRequest(BaseModel):
+    status: str
+
+
 def create_app(config: ServiceConfig | None = None) -> FastAPI:
     svc_config = config or ServiceConfig()
     log_file = setup_logging(svc_config.logs_dir)
@@ -168,7 +199,18 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         on_detected=_on_clipboard_detected,
         get_action=lambda: db.get_settings().clipboardAction,
     )
+    queue_scheduler = QueueScheduler(get_settings=db.get_settings, jobs=jobs)
     started_at = time.monotonic()
+
+    async def _queue_scheduler_loop() -> None:
+        while True:
+            try:
+                await asyncio.to_thread(queue_scheduler.tick)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Queue scheduler tick error: %s", exc)
+            await asyncio.sleep(60)
 
     async def _background_scheduler() -> None:
         # ffmpeg is required for merged video+audio and MP3 conversion: on a fresh install fetch it
@@ -207,18 +249,21 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         if os.environ.get("SAVEKIT_NO_NOTIFY") != "1":
             await asyncio.to_thread(lambda: register_app_identity(ensure_icon(svc_config.data_dir)))
         sched_task: asyncio.Task[None] | None = None
+        queue_sched_task: asyncio.Task[None] | None = None
         if os.environ.get("SAVEKIT_DISABLE_SCHEDULER") != "1":
             sched_task = asyncio.create_task(_background_scheduler())
+            queue_sched_task = asyncio.create_task(_queue_scheduler_loop())
         if db.get_settings().clipboardWatch:
             clipboard_watcher.start()
         yield
         clipboard_watcher.stop()
-        if sched_task:
-            sched_task.cancel()
-            try:
-                await sched_task
-            except asyncio.CancelledError:
-                pass
+        for t in (sched_task, queue_sched_task):
+            if t:
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
         jobs.shutdown()
         cookies.clear_all()
         logger.info("SaveKit service shutting down")
@@ -241,6 +286,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.health_monitor = health_monitor
     app.state.jobs = jobs
     app.state.clipboard_watcher = clipboard_watcher
+    app.state.queue_scheduler = queue_scheduler
     app.state.log_file = log_file
     app.state.started_at = started_at
 
@@ -363,6 +409,75 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         items = db.list_jobs(status=status_filter, platform=platform, query=q, limit=limit)
         return {"jobs": items, "queue": db.get_queue_summary()}
 
+    @app.post("/api/jobs/reorder")
+    async def reorder_jobs(body: JobReorderRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        ids = jobs.reorder(body.ids)
+        return {"ids": ids}
+
+    @app.post("/api/jobs/bulk")
+    async def bulk_jobs(body: JobBulkRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        return jobs.bulk_action(body.ids, body.action, body.value)
+
+    @app.post("/api/jobs/clear")
+    async def clear_jobs(body: JobClearRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        try:
+            deleted = jobs.clear_jobs(body.status)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"deleted": deleted}
+
+    @app.post("/api/jobs/{job_id}/priority")
+    async def priority_job(job_id: str, body: JobPriorityRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        if not (-10 <= body.priority <= 10):
+            raise HTTPException(status_code=422, detail="Öncelik -10 ile 10 arasında olmalıdır.")
+        job = jobs.set_priority(job_id, body.priority)
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/move")
+    async def move_job(job_id: str, body: JobMoveRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        try:
+            job = jobs.move(job_id, body.position)
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/schedule")
+    async def schedule_job(job_id: str, body: JobScheduleRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        try:
+            job = jobs.schedule_job(job_id, body.at)
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Geçersiz zaman biçimi: {exc}") from exc
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/start-now")
+    async def start_job_now(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        try:
+            job = jobs.start_now(job_id)
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/rate-limit")
+    async def rate_limit_job(job_id: str, body: JobRateLimitRequest, _: str = Depends(require_token)) -> dict[str, Any]:
+        if body.bps is not None and body.bps < 0:
+            raise HTTPException(status_code=422, detail="Hız sınırı negatif olamaz.")
+        job = jobs.set_job_rate_limit(job_id, body.bps)
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
     @app.post("/api/jobs/{job_id}/pause")
     async def pause_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
         try:
@@ -401,11 +516,18 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         return {"job": job}
 
     @app.delete("/api/jobs/{job_id}")
-    async def delete_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
-        deleted = jobs.delete(job_id)
+    async def delete_job(
+        job_id: str,
+        delete_files: bool = Query(default=False, alias="deleteFiles"),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            deleted = jobs.delete(job_id, delete_files=delete_files)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         if not deleted:
             raise HTTPException(status_code=404, detail="İş bulunamadı.")
-        return {"ok": True}
+        return {"ok": True, "deletedFiles": delete_files}
 
     @app.get("/api/archive")
     async def get_archive(_: str = Depends(require_token)) -> dict[str, Any]:
@@ -641,6 +763,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             _, autostart_msg = set_autostart(saved.autoStart)
         if prev.clipboardWatch != saved.clipboardWatch:
             clipboard_watcher.set_enabled(saved.clipboardWatch)
+        jobs.apply_settings_update(prev.rateLimitBps, saved)
         return {"settings": saved.model_dump(), "autostartMessage": autostart_msg}
 
     @app.put("/api/settings")
@@ -698,6 +821,18 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     async def post_queue_resume(_: str = Depends(require_token)) -> dict[str, Any]:
         jobs.resume_all()
         return {"paused": False}
+
+    @app.get("/api/queue/cooldowns")
+    async def get_queue_cooldowns(_: str = Depends(require_token)) -> dict[str, Any]:
+        policy = queue_scheduler.current_policy()
+        return {
+            "cooldowns": jobs.circuit_breaker.active_cooldowns(),
+            "schedulePolicy": {
+                "paused": policy.paused,
+                "effectiveLimitBps": policy.effective_limit_bps,
+                "reason": policy.reason,
+            },
+        }
 
     @app.post("/api/adapters/report")
     async def report_adapter(

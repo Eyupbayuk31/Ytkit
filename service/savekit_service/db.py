@@ -150,8 +150,10 @@ class Database:
         counts = {r["status"]: r["cnt"] for r in rows}
         return {
             "active": counts.get("downloading", 0) + counts.get("processing", 0),
-            "queued": counts.get("queued", 0),
+            "queued": counts.get("queued", 0) + counts.get("waiting_retry", 0),
+            "scheduled": counts.get("scheduled", 0),
             "paused": counts.get("paused", 0),
+            "needsAuth": counts.get("needs_auth", 0),
             "completed": counts.get("completed", 0),
             "failed": counts.get("failed", 0),
         }
@@ -287,6 +289,10 @@ class Database:
             "priority": int(row["priority"]) if "priority" in keys and row["priority"] is not None else 0,
             "attempts": int(row["attempts"]) if "attempts" in keys and row["attempts"] is not None else 0,
             "scheduledAt": row["scheduled_at"] if "scheduled_at" in keys else None,
+            "retryAt": row["retry_at"] if "retry_at" in keys else None,
+            "errorCategory": row["error_category"] if "error_category" in keys else None,
+            "queueOrder": int(row["queue_order"]) if "queue_order" in keys and row["queue_order"] is not None else 0,
+            "requiresCookies": bool(row["requires_cookies"]) if "requires_cookies" in keys and row["requires_cookies"] is not None else False,
             "source": (row["source"] or "api") if "source" in keys else "api",
             "subscriptionId": row["subscription_id"] if "subscription_id" in keys else None,
             "parentId": row["parent_id"] if "parent_id" in keys else None,
@@ -319,18 +325,23 @@ class Database:
         tags: list[str] | None = None,
         status: str = "queued",
         stage: str = "queued",
+        queue_order: int | None = None,
+        requires_cookies: bool = False,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         tags_json = json.dumps(tags, ensure_ascii=False) if tags else None
         with self._lock, self._connect() as conn:
+            if queue_order is None:
+                row_max = conn.execute("SELECT COALESCE(MAX(queue_order), 0) FROM jobs").fetchone()
+                queue_order = int(row_max[0]) + 1
             conn.execute(
                 """
                 INSERT INTO jobs (
                     id, url, platform, title, status, stage, progress,
                     options_json, priority, attempts, scheduled_at, source,
                     subscription_id, parent_id, media_id, duration, thumbnail_url,
-                    tags, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    tags, queue_order, requires_cookies, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -349,12 +360,30 @@ class Database:
                     duration,
                     thumbnail_url,
                     tags_json,
+                    int(queue_order),
+                    1 if requires_cookies else 0,
                     now,
                     now,
                 ),
             )
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row_to_job(row)
+
+    def list_interrupted_jobs(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE status IN ('queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled')
+                ORDER BY priority DESC, queue_order ASC, created_at ASC
+                """
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
+    def clear_jobs_by_status(self, status_val: str) -> int:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM jobs WHERE status = ?", (status_val,))
+            return cur.rowcount
 
     def fail_interrupted_jobs(self, message: str) -> int:
         """Jobs left active by a previous run (crash, quit mid-download) can never finish:
@@ -392,6 +421,10 @@ class Database:
             "priority": "priority",
             "attempts": "attempts",
             "scheduledAt": "scheduled_at",
+            "retryAt": "retry_at",
+            "errorCategory": "error_category",
+            "queueOrder": "queue_order",
+            "requiresCookies": "requires_cookies",
             "source": "source",
             "subscriptionId": "subscription_id",
             "parentId": "parent_id",
@@ -411,6 +444,8 @@ class Database:
                 continue
             if key in ("engineAttempts", "outputFiles", "tags", "options") and value is not None and not isinstance(value, str):
                 value = json.dumps(value, ensure_ascii=False)
+            elif key == "requiresCookies":
+                value = 1 if value else 0
             sets.append(f"{col} = ?")
             vals.append(value)
         vals.append(job_id)
@@ -437,7 +472,7 @@ class Database:
         params: list[Any] = []
         if status and status != "all":
             if status == "active":
-                clauses.append("status IN ('queued', 'downloading', 'processing', 'paused')")
+                clauses.append("status IN ('queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth')")
             else:
                 clauses.append("status = ?")
                 params.append(status)

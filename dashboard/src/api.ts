@@ -51,6 +51,10 @@ export interface JobRecord {
   priority?: number;
   attempts?: number;
   scheduledAt?: string | null;
+  retryAt?: string | null;
+  errorCategory?: string | null;
+  queueOrder?: number;
+  requiresCookies?: boolean;
   source?: 'panel' | 'extension' | 'clipboard' | 'subscription' | 'cli' | 'import' | 'api' | string;
   subscriptionId?: string | null;
   parentId?: string | null;
@@ -93,6 +97,37 @@ export interface UserSettings {
   notifications?: 'all' | 'completed' | 'off';
   useArchive: boolean;
   profileRateLimitDelaySec: number;
+  resumeInterruptedOnStart?: boolean;
+  retry?: {
+    maxAttempts: number;
+    backoffBaseSec: number;
+    backoffMaxSec: number;
+    rateLimitThreshold: number;
+    rateLimitCooldownSec: number;
+    categories: Record<string, boolean>;
+  };
+  quietHours?: {
+    enabled: boolean;
+    start: string;
+    end: string;
+    mode: 'pause' | 'limit';
+    limitBps: number | null;
+  };
+  activeHours?: {
+    enabled: boolean;
+    start: string;
+    end: string;
+  };
+  bandwidthSchedule?: Array<{
+    id?: string | null;
+    name?: string | null;
+    enabled: boolean;
+    days: number[];
+    start: string;
+    end: string;
+    limitBps: number;
+  }>;
+  perDomainConcurrency?: Record<string, number>;
   presets: Record<string, Record<string, unknown>>;
   sponsorblock: Record<string, string>;
 }
@@ -400,6 +435,9 @@ export const STATUS_LABELS: Record<string, string> = {
   downloading: 'İndiriliyor',
   processing: 'İşleniyor',
   paused: 'Duraklatıldı',
+  waiting_retry: 'Yeniden denenecek',
+  scheduled: 'Zamanlandı',
+  needs_auth: 'Oturum gerekli',
   completed: 'Tamamlandı',
   failed: 'Başarısız',
   cancelled: 'İptal edildi',

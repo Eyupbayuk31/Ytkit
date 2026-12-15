@@ -51,8 +51,22 @@ def migrate_v2_job_fields(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_parent ON jobs (parent_id)")
 
 
+def migrate_v3_queue_engine_v2(conn: sqlite3.Connection) -> None:
+    """F14: Add retry_at, error_category, queue_order, and requires_cookies columns to jobs."""
+    columns: list[tuple[str, str]] = [
+        ("retry_at", "TEXT"),
+        ("error_category", "TEXT"),
+        ("queue_order", "INTEGER NOT NULL DEFAULT 0"),
+        ("requires_cookies", "INTEGER NOT NULL DEFAULT 0"),
+    ]
+    for col, ddl in columns:
+        _add_column_if_missing(conn, "jobs", col, ddl)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_scheduled ON jobs (status, scheduled_at)")
+
+
 MIGRATIONS: list[tuple[int, MigrationFn]] = [
     (2, migrate_v2_job_fields),
+    (3, migrate_v3_queue_engine_v2),
 ]
 
 

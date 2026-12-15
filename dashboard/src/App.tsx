@@ -53,7 +53,7 @@ import { Segmented, Switch } from './components/ui';
 
 type PageKey = 'queue' | 'history' | 'platforms' | 'settings' | 'system' | 'logs';
 
-const ACTIVE_STATUSES = ['queued', 'downloading', 'processing', 'paused'];
+const ACTIVE_STATUSES = ['queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth'];
 /** How long a just-finished job stays in the queue showing its drawn check mark. */
 const DONE_LINGER_MS = 2600;
 
@@ -137,10 +137,12 @@ export function App() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const wizardAutoChecked = useRef(false);
 
-  // History filters
+  // History filters & bulk selection (F14.6)
   const [historySearch, setHistorySearch] = useState('');
   const [historyPlatform, setHistoryPlatform] = useState('all');
   const [historyStatus, setHistoryStatus] = useState<HistoryStatus>('all');
+  const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
+  const [cooldowns, setCooldowns] = useState<Array<{ domain: string; remainingSec: number; consecutiveCount: number }>>([]);
 
   // Async action flags
   const [busyHealthProbe, setBusyHealthProbe] = useState(false);
@@ -197,6 +199,10 @@ export function App() {
 
     apiRequest<{ requests: PairRequest[] }>('/api/pair/requests')
       .then((r) => setPairRequests(r.requests))
+      .catch(() => {});
+
+    apiRequest<{ cooldowns: Array<{ domain: string; remainingSec: number; consecutiveCount: number }> }>('/api/queue/cooldowns')
+      .then((r) => setCooldowns(r.cooldowns || []))
       .catch(() => {});
 
     try {
@@ -346,6 +352,8 @@ export function App() {
               },
             });
           }
+        } else if (type === 'queue.reordered' || type === 'domain.cooldown' || type === 'job.needs_auth') {
+          void refreshAll();
         } else if (type === 'health.updated' || type === 'update.status' || type === 'adapter.warning') {
           void refreshAll();
         }
@@ -438,10 +446,50 @@ export function App() {
 
   const handleRetryFailed = async () => {
     const failed = jobs.filter((j) => j.status === 'failed');
-    const results = await Promise.allSettled(failed.map((j) => apiRequest(`/api/jobs/${j.id}/retry`, { method: 'POST' })));
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    showNotice(`${ok} indirme yeniden kuyruğa alındı.`, ok === failed.length ? 'ok' : 'err');
+    if (failed.length === 0) return;
+    const res = await apiRequest<{ succeeded: number; failed: number }>('/api/jobs/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ ids: failed.map((j) => j.id), action: 'retry' }),
+    });
+    showNotice(`${res.succeeded} indirme yeniden kuyruğa alındı.`, res.failed === 0 ? 'ok' : 'err');
     void refreshAll();
+  };
+
+  const toggleJobSelect = (id: string) => {
+    setSelectedJobIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleBulkAction = async (action: 'pause' | 'resume' | 'cancel' | 'retry' | 'delete' | 'delete_with_files') => {
+    if (selectedJobIds.length === 0) return;
+    try {
+      const res = await apiRequest<{ succeeded: number; failed: number }>('/api/jobs/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedJobIds, action }),
+      });
+      setSelectedJobIds([]);
+      showNotice(`Toplu işlem: ${res.succeeded} başarılı${res.failed ? `, ${res.failed} başarısız` : ''}.`);
+      void refreshAll();
+    } catch (err) {
+      showError('Toplu işlem başarısız', err);
+    }
+  };
+
+  const handleMoveJob = async (id: string, position: 'top' | 'bottom') => {
+    try {
+      await apiRequest(`/api/jobs/${id}/move`, { method: 'POST', body: JSON.stringify({ position }) });
+      void refreshAll();
+    } catch (err) {
+      showError('Sıralama güncellenemedi', err);
+    }
+  };
+
+  const handleStartJobNow = async (id: string) => {
+    try {
+      await apiRequest(`/api/jobs/${id}/start-now`, { method: 'POST' });
+      void refreshAll();
+    } catch (err) {
+      showError('İş başlatılamadı', err);
+    }
   };
 
   const updatePreset = (platform: string, patch: Record<string, unknown>) => {
@@ -723,6 +771,23 @@ export function App() {
 
                   <StatsStrip jobs={jobs} />
 
+                  {cooldowns.length > 0 ? (
+                    <div className="panel" style={{ marginBottom: 12 }}>
+                      <strong>Alan adı bekleme (rate limit): </strong>
+                      {cooldowns.map((c) => `${c.domain} (${Math.ceil(c.remainingSec)}sn)`).join(' · ')}
+                    </div>
+                  ) : null}
+
+                  {selectedJobIds.length > 0 && page === 'queue' ? (
+                    <div className="panel" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+                      <span>{selectedJobIds.length} seçili</span>
+                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('pause')}>Duraklat</button>
+                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('resume')}>Devam</button>
+                      <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleBulkAction('cancel')}>İptal</button>
+                      <button type="button" className="btn btn-sm" onClick={() => setSelectedJobIds([])}>Seçimi temizle</button>
+                    </div>
+                  ) : null}
+
                   <motion.div className="job-list">
                     <AnimatePresence mode="popLayout">
                       {queueJobs.length === 0 ? (
@@ -751,6 +816,14 @@ export function App() {
                             <div className="job-top">
                               <div style={{ minWidth: 0 }}>
                                 <div className="job-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  {!done ? (
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedJobIds.includes(job.id)}
+                                      onChange={() => toggleJobSelect(job.id)}
+                                      aria-label="İşi seç"
+                                    />
+                                  ) : null}
                                   {done ? <DoneCheck /> : null}
                                   <span>{job.title || job.url}</span>
                                 </div>
@@ -785,6 +858,21 @@ export function App() {
                                 </div>
                               ) : (
                               <div style={{ display: 'flex', gap: 6 }}>
+                                {job.status === 'queued' ? (
+                                  <>
+                                    <button type="button" className="btn btn-sm" onClick={() => void handleMoveJob(job.id, 'top')}>
+                                      En üste al
+                                    </button>
+                                    <button type="button" className="btn btn-sm" onClick={() => void handleMoveJob(job.id, 'bottom')}>
+                                      En alta al
+                                    </button>
+                                  </>
+                                ) : null}
+                                {job.status === 'scheduled' || job.status === 'waiting_retry' ? (
+                                  <button type="button" className="btn btn-sm" onClick={() => void handleStartJobNow(job.id)}>
+                                    Şimdi başlat
+                                  </button>
+                                ) : null}
                                 {job.status === 'paused' ? (
                                   <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'resume')}>
                                     <Play size={13} /> Devam
@@ -867,6 +955,18 @@ export function App() {
                     </div>
                   </div>
 
+                  {selectedJobIds.length > 0 ? (
+                    <div className="panel" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+                      <span>{selectedJobIds.length} seçili</span>
+                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('retry')}>Tekrar dene</button>
+                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('delete')}>Kaydı sil</button>
+                      <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleBulkAction('delete_with_files')}>
+                        Dosyayla sil (Çöp)
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => setSelectedJobIds([])}>Seçimi temizle</button>
+                    </div>
+                  ) : null}
+
                   {historyJobs.length === 0 ? (
                     <div className="empty-state">Eşleşen geçmiş kaydı bulunamadı.</div>
                   ) : (
@@ -900,7 +1000,15 @@ export function App() {
                         >
                           <div className="job-top">
                             <div style={{ minWidth: 0 }}>
-                              <div className="job-title">{job.title || job.url}</div>
+                              <div className="job-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={selectedJobIds.includes(job.id)}
+                                  onChange={() => toggleJobSelect(job.id)}
+                                  aria-label="Geçmiş kaydını seç"
+                                />
+                                <span>{job.title || job.url}</span>
+                              </div>
                               <div className="job-meta">
                                 <span className="pill">{platformName(job.platform)}</span>
                                 {job.engine ? <span className="pill">Motor: {job.engine}</span> : null}
@@ -1174,6 +1282,17 @@ export function App() {
                         checked={settings.useArchive}
                         onChange={(v) => setSettings({ ...settings, useArchive: v })}
                         label="Arşiv ile tekrar indirmeyi atla"
+                      />
+                    </div>
+                    <div className="switch-row">
+                      <div>
+                        <div style={{ fontWeight: 500 }}>Yarım kalan işleri açılışta sürdür</div>
+                        <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>SaveKit yeniden açıldığında yarım kalan indirmeleri kaldığı yerden kuyruğa alır.</div>
+                      </div>
+                      <Switch
+                        checked={settings.resumeInterruptedOnStart ?? true}
+                        onChange={(v) => setSettings({ ...settings, resumeInterruptedOnStart: v })}
+                        label="Yarım kalan işleri açılışta sürdür"
                       />
                     </div>
                     <div className="switch-row">

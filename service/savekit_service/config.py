@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-CURRENT_SETTINGS_VERSION = 2
+CURRENT_SETTINGS_VERSION = 3
 
 # The first YouTube quick-download preset capped downloads at 1080p H.264. Stored copies of exactly
 # that default are upgraded to "best"; a preset the user changed is left alone.
@@ -74,6 +74,59 @@ DEFAULT_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+DEFAULT_RETRY_CATEGORIES: dict[str, bool] = {
+    "network": True,
+    "rate_limited": True,
+    "server": True,
+    "extractor_outdated": True,
+    "auth": False,
+    "not_found": False,
+    "geo": False,
+    "disk_full": False,
+    "cancelled": False,
+    "unknown": False,
+}
+
+DEFAULT_PER_DOMAIN_CONCURRENCY: dict[str, int] = {
+    "default": 2,
+    "instagram.com": 1,
+    "tiktok.com": 1,
+}
+
+
+class RetrySettings(BaseModel):
+    maxAttempts: int = Field(default=3, ge=0, le=10)
+    backoffBaseSec: float = Field(default=5.0, ge=0.1, le=300.0)
+    backoffMaxSec: float = Field(default=300.0, ge=1.0, le=3600.0)
+    rateLimitThreshold: int = Field(default=3, ge=1, le=20)
+    rateLimitCooldownSec: int = Field(default=180, ge=10, le=3600)
+    categories: dict[str, bool] = Field(default_factory=lambda: dict(DEFAULT_RETRY_CATEGORIES))
+
+
+class QuietHoursSettings(BaseModel):
+    enabled: bool = False
+    start: str = Field(default="01:00", pattern=r"^\d{2}:\d{2}$")
+    end: str = Field(default="07:00", pattern=r"^\d{2}:\d{2}$")
+    mode: Literal["pause", "limit"] = "pause"
+    limitBps: int | None = Field(default=None, ge=0)
+
+
+class ActiveHoursSettings(BaseModel):
+    enabled: bool = False
+    start: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
+    end: str = Field(default="23:59", pattern=r"^\d{2}:\d{2}$")
+
+
+class BandwidthRule(BaseModel):
+    id: str | None = None
+    name: str | None = None
+    enabled: bool = True
+    days: list[int] = Field(default_factory=list)  # 0=Pzt .. 6=Paz; boş = her gün
+    start: str = Field(default="09:00", pattern=r"^\d{2}:\d{2}$")
+    end: str = Field(default="18:00", pattern=r"^\d{2}:\d{2}$")
+    limitBps: int = Field(default=2 * 1024 * 1024, ge=1024)
+
+
 class UserSettings(BaseModel):
     settingsVersion: int = Field(default=CURRENT_SETTINGS_VERSION, ge=1)
     downloadDir: str = Field(default_factory=lambda: str(default_download_dir()))
@@ -89,6 +142,14 @@ class UserSettings(BaseModel):
     hoverButtonDisabledDomains: list[str] = Field(default_factory=list)
     useArchive: bool = True
     profileRateLimitDelaySec: float = Field(default=1.5, ge=0.0, le=30.0)
+    resumeInterruptedOnStart: bool = True
+    retry: RetrySettings = Field(default_factory=RetrySettings)
+    quietHours: QuietHoursSettings = Field(default_factory=QuietHoursSettings)
+    activeHours: ActiveHoursSettings = Field(default_factory=ActiveHoursSettings)
+    bandwidthSchedule: list[BandwidthRule] = Field(default_factory=list)
+    perDomainConcurrency: dict[str, int] = Field(
+        default_factory=lambda: dict(DEFAULT_PER_DOMAIN_CONCURRENCY)
+    )
     presets: dict[str, dict[str, Any]] = Field(
         default_factory=lambda: json.loads(json.dumps(DEFAULT_PRESETS))
     )
@@ -150,6 +211,15 @@ def merge_settings_patch(current: UserSettings, patch: dict[str, Any]) -> dict[s
             merged["presets"] = next_presets
         elif key == "sponsorblock" and isinstance(value, dict) and isinstance(merged.get("sponsorblock"), dict):
             merged["sponsorblock"] = {**merged["sponsorblock"], **value}
+        elif key == "retry" and isinstance(value, dict) and isinstance(merged.get("retry"), dict):
+            next_retry = {**merged["retry"], **value}
+            if isinstance(value.get("categories"), dict) and isinstance(merged["retry"].get("categories"), dict):
+                next_retry["categories"] = {**merged["retry"]["categories"], **value["categories"]}
+            merged["retry"] = next_retry
+        elif key in ("quietHours", "activeHours") and isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = {**merged[key], **value}
+        elif key == "perDomainConcurrency" and isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = {**merged[key], **value}
         else:
             merged[key] = value
     return merged

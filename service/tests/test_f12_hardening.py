@@ -138,6 +138,8 @@ def test_network_disconnect_and_retry_recovery(hardened_client):
             "outputPath": str(out),
         }
 
+    # Disable automatic retry here to exercise manual retry recovery on network_error
+    c.patch("/api/settings", headers=headers, json={"retry": {"maxAttempts": 0}})
     app.state.jobs.engine_runner = flaky_net
     r1 = c.post("/api/download", headers=headers, json={"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"})
     j1_id = r1.json()["job"]["id"]

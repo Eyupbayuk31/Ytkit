@@ -8,28 +8,33 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from . import shell_open
 from .config import ServiceConfig
 from .db import Database, utc_now_iso
+from .engines.errors import DomainCircuitBreaker, classify_error, compute_backoff_seconds
 from .engines.ffmpeg_manager import FFmpegManager
 from .engines.ytdlp_engine import (
     AuthRequiredError,
     DownloadCancelledError,
-    ExtractorOutdatedError,
     YtDlpEngine,
     detect_platform,
+    extract_domain,
 )
 from .models import DownloadOptions, DownloadRequest
-from . import shell_open
 from .notifications import DownloadNotifier
+from .scheduler import SchedulePolicy, parse_iso_datetime
+from .trash import send_to_trash
 from .ws import ConnectionManager
 
 logger = logging.getLogger("savekit.jobs")
 
 
-ACTIVE_STATUSES = frozenset({"queued", "downloading", "processing", "paused"})
+ACTIVE_STATUSES = frozenset({"queued", "downloading", "processing", "paused", "waiting_retry", "scheduled", "needs_auth"})
 
 
 def _final_size_fields(result: dict[str, Any]) -> dict[str, Any]:
@@ -50,8 +55,27 @@ class JobStateError(Exception):
     """The action does not fit the job's current status (HTTP 409)."""
 
 
+@dataclass
+class _QueueEntry:
+    job_id: str
+    url: str
+    domain: str
+    options: DownloadOptions
+    items: list[int] | None
+    cookies_ref: str | None
+    priority: int
+    queue_order: int
+    cancel_ev: threading.Event = field(default_factory=threading.Event)
+    pause_ev: threading.Event = field(default_factory=threading.Event)
+    restart_ev: threading.Event = field(default_factory=threading.Event)
+    attempts: int = 0
+    retry_at_epoch: float | None = None
+    scheduled_at_epoch: float | None = None
+    requires_cookies: bool = False
+
+
 class JobManager:
-    """Manages queued, active, paused, and completed download jobs."""
+    """Priority-aware, per-domain concurrent download queue with smart retries and scheduling (F14)."""
 
     def __init__(
         self,
@@ -64,6 +88,7 @@ class JobManager:
         cookie_resolver: Callable[[str | None], Any] | None = None,
         auto_updater: Callable[[], bool] | None = None,
         notifier: DownloadNotifier | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.notifier = notifier
         self.config = config
@@ -73,25 +98,267 @@ class JobManager:
         self.engine_runner = engine_runner
         self.cookie_resolver = cookie_resolver
         self.auto_updater = auto_updater
+        self._clock = clock
 
         settings = db.get_settings()
-        self._executor = ThreadPoolExecutor(max_workers=max(1, settings.maxConcurrent), thread_name_prefix="savekit-job")
+        self._executor = ThreadPoolExecutor(
+            max_workers=max(1, settings.maxConcurrent),
+            thread_name_prefix="savekit-job",
+        )
         self._lock = threading.RLock()
+        self._pending: dict[str, _QueueEntry] = {}
+        self._running: dict[str, _QueueEntry] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._pause_events: dict[str, threading.Event] = {}
+        self._started: set[str] = set()
+        self._timers: list[threading.Timer] = []
+        self._shutdown = False
+
         self._global_paused = False
-        self._started: set[str] = set()  # jobs a worker has picked up (others still wait in the queue)
-        interrupted = db.fail_interrupted_jobs(
-            "SaveKit kapandığında yarım kaldı. Tekrar indir ile yeniden başlatabilirsin."
+        self._schedule_paused = False
+        self._schedule_limit_bps: int | None = settings.rateLimitBps
+        self.circuit_breaker = DomainCircuitBreaker(
+            threshold=settings.retry.rateLimitThreshold,
+            cooldown_sec=float(settings.retry.rateLimitCooldownSec),
+            clock=clock,
         )
-        if interrupted:
-            logger.info("Marked %d interrupted job(s) from a previous run as failed", interrupted)
+
+        self._recover_interrupted_jobs(settings.resumeInterruptedOnStart)
+
+    def _recover_interrupted_jobs(self, resume_enabled: bool) -> None:
+        if not resume_enabled:
+            interrupted = self.db.fail_interrupted_jobs(
+                "SaveKit kapandığında yarım kaldı. Tekrar indir ile yeniden başlatabilirsin."
+            )
+            if interrupted:
+                logger.info("Marked %d interrupted job(s) from a previous run as failed", interrupted)
+            return
+
+        rows = self.db.list_interrupted_jobs()
+        if not rows:
+            return
+        resumed_count = 0
+        needs_auth_count = 0
+        now_epoch = self._clock()
+        with self._lock:
+            for job in rows:
+                job_id = job["id"]
+                if job.get("requiresCookies"):
+                    msg = "Geçici çerezlerin süresi doldu. Eklenti bağlandığında yeniden oturum izni verilebilir."
+                    updated = self.db.update_job(
+                        job_id,
+                        status="needs_auth",
+                        stage="needs_auth",
+                        error=msg,
+                        speedBps=None,
+                        etaSeconds=None,
+                    )
+                    if updated:
+                        self.ws.broadcast_threadsafe(
+                            {"type": "job.needs_auth", "jobId": job_id, "domain": extract_domain(job["url"]), "job": updated}
+                        )
+                    needs_auth_count += 1
+                    continue
+
+                opts = DownloadOptions.model_validate(job.get("options") or {})
+                sched_epoch: float | None = None
+                if job["status"] == "scheduled" and job.get("scheduledAt"):
+                    try:
+                        sched_epoch = parse_iso_datetime(job["scheduledAt"]).timestamp()
+                    except ValueError:
+                        sched_epoch = None
+                entry = _QueueEntry(
+                    job_id=job_id,
+                    url=job["url"],
+                    domain=extract_domain(job["url"]),
+                    options=opts,
+                    items=None,
+                    cookies_ref=None,
+                    priority=int(job.get("priority") or 0),
+                    queue_order=int(job.get("queueOrder") or 0),
+                    attempts=int(job.get("attempts") or 0),
+                    scheduled_at_epoch=sched_epoch if (sched_epoch and sched_epoch > now_epoch) else None,
+                    requires_cookies=False,
+                )
+                if job["status"] == "paused":
+                    entry.pause_ev.set()
+                elif entry.scheduled_at_epoch is None:
+                    self.db.update_job(
+                        job_id,
+                        status="queued",
+                        stage="queued",
+                        speedBps=None,
+                        etaSeconds=None,
+                        retryAt=None,
+                    )
+                self._pending[job_id] = entry
+                self._cancel_events[job_id] = entry.cancel_ev
+                self._pause_events[job_id] = entry.pause_ev
+                resumed_count += 1
+
+        if resumed_count or needs_auth_count:
+            logger.info(
+                "Startup recovery: queued=%d, needs_auth=%d",
+                resumed_count,
+                needs_auth_count,
+            )
+            self._dispatch()
 
     def shutdown(self) -> None:
         with self._lock:
+            self._shutdown = True
+            for t in self._timers:
+                t.cancel()
+            self._timers.clear()
             for ev in self._cancel_events.values():
                 ev.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def _effective_max_workers(self) -> int:
+        # Respect live updates and test overrides of _executor._max_workers
+        return max(1, int(getattr(self._executor, "_max_workers", 3)))
+
+    def _domain_limit(self, domain: str) -> int:
+        settings = self.db.get_settings()
+        mapping = settings.perDomainConcurrency or {}
+        d = (domain or "").lower()
+        if d in mapping:
+            return max(1, int(mapping[d]))
+        for key, val in mapping.items():
+            if key != "default" and (d == key or d.endswith(f".{key}")):
+                return max(1, int(val))
+        return max(1, int(mapping.get("default", 2)))
+
+    def _running_count_for_domain(self, domain: str) -> int:
+        d = (domain or "").lower()
+        return sum(1 for e in self._running.values() if e.domain == d)
+
+    def _schedule_wake(self, delay_sec: float) -> None:
+        if self._shutdown:
+            return
+        wait = max(0.05, float(delay_sec))
+        timer = threading.Timer(wait, self._dispatch)
+        timer.daemon = True
+        with self._lock:
+            self._timers = [t for t in self._timers if t.is_alive()]
+            self._timers.append(timer)
+        timer.start()
+
+    def set_max_concurrent(self, max_concurrent: int) -> None:
+        val = max(1, min(8, int(max_concurrent)))
+        with self._lock:
+            self._executor._max_workers = val
+        self._dispatch()
+
+    def apply_settings_update(self, prev_rate_limit: int | None, new_settings: Any) -> None:
+        self.set_max_concurrent(new_settings.maxConcurrent)
+        self.circuit_breaker.configure(
+            threshold=new_settings.retry.rateLimitThreshold,
+            cooldown_sec=float(new_settings.retry.rateLimitCooldownSec),
+        )
+        if prev_rate_limit != new_settings.rateLimitBps:
+            self._schedule_limit_bps = new_settings.rateLimitBps
+            self._restart_running_for_rate_limit(only_without_override=True)
+
+    def apply_schedule_policy(self, policy: SchedulePolicy) -> None:
+        rate_changed = False
+        with self._lock:
+            prev_paused = self._schedule_paused
+            self._schedule_paused = policy.paused
+            if policy.effective_limit_bps != self._schedule_limit_bps:
+                self._schedule_limit_bps = policy.effective_limit_bps
+                rate_changed = True
+            if policy.paused and not prev_paused:
+                for job_id, entry in self._running.items():
+                    entry.pause_ev.set()
+                    self.db.update_job(job_id, status="paused", stage="quiet_hours")
+            elif not policy.paused and prev_paused and not self._global_paused:
+                for job_id, entry in self._running.items():
+                    entry.pause_ev.clear()
+                    self.db.update_job(job_id, status="downloading", stage="downloading")
+        if rate_changed and not policy.paused:
+            self._restart_running_for_rate_limit(only_without_override=False)
+        if not policy.paused:
+            self._dispatch()
+
+    def _restart_running_for_rate_limit(self, *, only_without_override: bool) -> None:
+        with self._lock:
+            for entry in list(self._running.values()):
+                if only_without_override and entry.options.rateLimitBps is not None:
+                    continue
+                entry.restart_ev.set()
+                entry.cancel_ev.set()
+
+    def _effective_rate_limit(self, options: DownloadOptions) -> int | None:
+        limits: list[int] = []
+        if options.rateLimitBps and options.rateLimitBps > 0:
+            limits.append(options.rateLimitBps)
+        settings = self.db.get_settings()
+        if settings.rateLimitBps and settings.rateLimitBps > 0:
+            limits.append(settings.rateLimitBps)
+        if self._schedule_limit_bps and self._schedule_limit_bps > 0:
+            limits.append(self._schedule_limit_bps)
+        return min(limits) if limits else None
+
+    def _ordered_pending(self) -> list[_QueueEntry]:
+        return sorted(
+            self._pending.values(),
+            key=lambda e: (-e.priority, e.queue_order, e.job_id),
+        )
+
+    def _dispatch(self) -> None:
+        to_start: list[_QueueEntry] = []
+        next_wake: float | None = None
+        now = self._clock()
+        with self._lock:
+            if self._shutdown or self._global_paused or self._schedule_paused:
+                return
+            max_workers = self._effective_max_workers()
+            if len(self._running) >= max_workers:
+                return
+
+            for entry in self._ordered_pending():
+                if len(self._running) + len(to_start) >= max_workers:
+                    break
+                if entry.cancel_ev.is_set():
+                    self._pending.pop(entry.job_id, None)
+                    self._cancel_events.pop(entry.job_id, None)
+                    self._pause_events.pop(entry.job_id, None)
+                    continue
+                if entry.pause_ev.is_set():
+                    continue
+                if entry.scheduled_at_epoch is not None and entry.scheduled_at_epoch > now:
+                    rem = entry.scheduled_at_epoch - now
+                    next_wake = rem if next_wake is None else min(next_wake, rem)
+                    continue
+                if entry.retry_at_epoch is not None and entry.retry_at_epoch > now:
+                    rem = entry.retry_at_epoch - now
+                    next_wake = rem if next_wake is None else min(next_wake, rem)
+                    continue
+                cooldown_rem = self.circuit_breaker.remaining_seconds(entry.domain)
+                if cooldown_rem > 0:
+                    next_wake = cooldown_rem if next_wake is None else min(next_wake, cooldown_rem)
+                    continue
+
+                dom_active = self._running_count_for_domain(entry.domain) + sum(
+                    1 for e in to_start if e.domain == entry.domain
+                )
+                if dom_active >= self._domain_limit(entry.domain):
+                    continue
+
+                # Claim slot
+                self._pending.pop(entry.job_id, None)
+                entry.scheduled_at_epoch = None
+                entry.retry_at_epoch = None
+                self._running[entry.job_id] = entry
+                self._started.add(entry.job_id)
+                to_start.append(entry)
+
+        for entry in to_start:
+            self._executor.submit(self._run_job, entry)
+
+        if next_wake is not None and not self._shutdown:
+            self._schedule_wake(min(next_wake, 60.0))
 
     def _merge_preset(self, platform: str, request: DownloadRequest) -> DownloadOptions:
         settings = self.db.get_settings()
@@ -107,6 +374,20 @@ class JobManager:
         platform = detect_platform(request.url)
         options = self._merge_preset(platform, request)
         job_id = f"job_{uuid.uuid4().hex[:12]}"
+
+        now_epoch = self._clock()
+        sched_epoch: float | None = None
+        sched_iso: str | None = None
+        initial_status = "queued"
+        initial_stage = "queued"
+        if request.scheduledAt:
+            dt = parse_iso_datetime(request.scheduledAt)
+            sched_iso = dt.isoformat()
+            if dt.timestamp() > now_epoch:
+                sched_epoch = dt.timestamp()
+                initial_status = "scheduled"
+                initial_stage = "scheduled"
+
         job = self.db.create_job(
             job_id=job_id,
             url=request.url,
@@ -114,51 +395,45 @@ class JobManager:
             title=request.title or request.url,
             options=options.model_dump(),
             priority=request.priority,
-            scheduled_at=request.scheduledAt,
+            scheduled_at=sched_iso,
             source=request.source,
             subscription_id=request.subscriptionId,
             parent_id=request.parentId,
             tags=request.tags,
+            status=initial_status,
+            stage=initial_stage,
+            requires_cookies=bool(request.cookiesRef),
         )
-        cancel_ev = threading.Event()
-        pause_ev = threading.Event()
-        if self._global_paused:
-            pause_ev.set()
+        entry = _QueueEntry(
+            job_id=job_id,
+            url=request.url,
+            domain=extract_domain(request.url),
+            options=options,
+            items=request.items,
+            cookies_ref=request.cookiesRef,
+            priority=int(job.get("priority") or 0),
+            queue_order=int(job.get("queueOrder") or 0),
+            scheduled_at_epoch=sched_epoch,
+            requires_cookies=bool(request.cookiesRef),
+        )
+        if self._global_paused and initial_status == "queued":
+            entry.pause_ev.set()
+            job = self.db.update_job(job_id, status="paused", stage="paused") or job
+
         with self._lock:
-            self._cancel_events[job_id] = cancel_ev
-            self._pause_events[job_id] = pause_ev
+            self._pending[job_id] = entry
+            self._cancel_events[job_id] = entry.cancel_ev
+            self._pause_events[job_id] = entry.pause_ev
 
         self.ws.broadcast_threadsafe({"type": "job.created", "job": job})
-        self._executor.submit(
-            self._run_job,
-            job_id,
-            request.url,
-            options,
-            request.items,
-            request.cookiesRef,
-            cancel_ev,
-            pause_ev,
-        )
+        self._dispatch()
         return job
 
-    def _run_job(
-        self,
-        job_id: str,
-        url: str,
-        options: DownloadOptions,
-        items: list[int] | None,
-        cookies_ref: str | None,
-        cancel_ev: threading.Event,
-        pause_ev: threading.Event,
-    ) -> None:
+    def _run_job(self, entry: _QueueEntry) -> None:
+        job_id = entry.job_id
+        cancel_ev = entry.cancel_ev
+        pause_ev = entry.pause_ev
         last_emit = 0.0
-        with self._lock:
-            if cancel_ev.is_set():
-                # Cancelled while waiting in the queue: never start it.
-                self._cancel_events.pop(job_id, None)
-                self._pause_events.pop(job_id, None)
-                return
-            self._started.add(job_id)
 
         def progress_cb(data: dict[str, Any]) -> None:
             nonlocal last_emit
@@ -203,33 +478,45 @@ class JobManager:
         download_root = Path(settings.downloadDir).expanduser().resolve()
         download_root.mkdir(parents=True, exist_ok=True)
 
-        # Disk-full preflight guard (default minimum: 100 MB)
-        min_free = int(os.environ.get("SAVEKIT_MIN_FREE_BYTES", str(100 * 1024 * 1024)))
+        requeued = False
         try:
+            # Disk-full preflight guard (default minimum: 100 MB)
+            min_free = int(os.environ.get("SAVEKIT_MIN_FREE_BYTES", str(100 * 1024 * 1024)))
             free_bytes = shutil.disk_usage(download_root).free
             if free_bytes < min_free:
                 raise OSError(errno.ENOSPC, "Disk alanı yetersiz (indirme başlatılamadı).")
-        except OSError as exc:
-            if exc.errno == errno.ENOSPC:
-                msg = "Disk dolu: yeterli boş alan yok. Yer açtıktan sonra Tekrar İndir kullanabilirsin."
-                updated = self.db.update_job(job_id, status="failed", stage="disk_full", error=msg)
-                self.ws.broadcast_threadsafe({"type": "job.failed", "jobId": job_id, "error": msg, "job": updated})
-                return
 
-        self.db.update_job(
-            job_id,
-            status="paused" if pause_ev.is_set() else "downloading",
-            stage="paused" if pause_ev.is_set() else "starting",
-            progress=0.0,
-        )
+            self.db.update_job(
+                job_id,
+                status="paused" if pause_ev.is_set() else "downloading",
+                stage="paused" if pause_ev.is_set() else "starting",
+                retryAt=None,
+                errorCategory=None,
+            )
 
-        cookie_ctx = self.cookie_resolver(cookies_ref) if self.cookie_resolver else None
+            cookie_ctx = self.cookie_resolver(entry.cookies_ref) if (self.cookie_resolver and entry.cookies_ref) else None
+            effective_rate = self._effective_rate_limit(entry.options)
 
-        def _execute(cookiefile: Path | None) -> dict[str, Any]:
-            if self.engine_runner is not None:
-                return self.engine_runner(
-                    url=url,
-                    options=options,
+            def _execute(cookiefile: Path | None) -> dict[str, Any]:
+                if self.engine_runner is not None:
+                    return self.engine_runner(
+                        url=entry.url,
+                        options=entry.options,
+                        download_root=download_root,
+                        filename_template=settings.filenameTemplate,
+                        progress_cb=progress_cb,
+                        cancel_event=cancel_ev,
+                        pause_event=pause_ev,
+                        cookiefile=cookiefile,
+                        archive_path=self.config.archive_path if settings.useArchive else None,
+                        items=entry.items,
+                        rate_limit_bps=effective_rate,
+                        profile_delay_sec=settings.profileRateLimitDelaySec,
+                    )
+                ytdlp = YtDlpEngine(ffmpeg_location=self.ffmpeg.location_for_ytdlp())
+                return ytdlp.download(
+                    entry.url,
+                    options=entry.options,
                     download_root=download_root,
                     filename_template=settings.filenameTemplate,
                     progress_cb=progress_cb,
@@ -237,32 +524,24 @@ class JobManager:
                     pause_event=pause_ev,
                     cookiefile=cookiefile,
                     archive_path=self.config.archive_path if settings.useArchive else None,
-                    items=items,
-                    rate_limit_bps=settings.rateLimitBps,
+                    items=entry.items,
+                    rate_limit_bps=effective_rate,
                     profile_delay_sec=settings.profileRateLimitDelaySec,
                 )
-            ytdlp = YtDlpEngine(ffmpeg_location=self.ffmpeg.location_for_ytdlp())
-            return ytdlp.download(
-                url,
-                options=options,
-                download_root=download_root,
-                filename_template=settings.filenameTemplate,
-                progress_cb=progress_cb,
-                cancel_event=cancel_ev,
-                pause_event=pause_ev,
-                cookiefile=cookiefile,
-                archive_path=self.config.archive_path if settings.useArchive else None,
-                items=items,
-                rate_limit_bps=settings.rateLimitBps,
-                profile_delay_sec=settings.profileRateLimitDelaySec,
-            )
 
-        try:
             if cookie_ctx is not None:
                 with cookie_ctx as cookiefile:
-                    result = self._execute_with_retry(_execute, cookiefile, job_id)
+                    result = self._execute_with_extractor_update(_execute, cookiefile, job_id)
             else:
-                result = self._execute_with_retry(_execute, None, job_id)
+                result = self._execute_with_extractor_update(_execute, None, job_id)
+
+            # Live rate-limit restart can fire just as runner finishes if runner ignored cancel_ev
+            if entry.restart_ev.is_set() and not self._shutdown:
+                requeued = self._requeue_for_restart(entry)
+                return
+
+            if self.circuit_breaker.record_success(entry.domain):
+                self.ws.broadcast_threadsafe({"type": "domain.cooldown", "domain": entry.domain, "active": False})
 
             updated = self.db.update_job(
                 job_id,
@@ -281,71 +560,165 @@ class JobManager:
                 watermarkWarning=result.get("watermarkWarning"),
                 completedAt=utc_now_iso(),
                 error=None,
-                # Progress only knows the last stream it fetched (often the audio track): record what
-                # actually landed on disk.
+                errorCategory=None,
+                retryAt=None,
                 **_final_size_fields(result),
             )
             self.ws.broadcast_threadsafe({"type": "job.completed", "jobId": job_id, "job": updated})
             if updated and result.get("outputPath") and self.notifier:
                 self.notifier.completed(updated)
             logger.info("Job %s completed via %s -> %s", job_id, result.get("engine"), result.get("outputPath"))
-        except DownloadCancelledError as exc:
-            updated = self.db.update_job(job_id, status="cancelled", stage="cancelled", error=str(exc))
-            self.ws.broadcast_threadsafe({"type": "job.cancelled", "jobId": job_id, "job": updated})
-        except AuthRequiredError as exc:
-            updated = self.db.update_job(
-                job_id,
-                status="failed",
-                stage="auth_required",
-                error=f"AUTH_REQUIRED:{exc.domain}:{exc.reason}:{exc}",
-            )
-            self.ws.broadcast_threadsafe(
-                {
-                    "type": "job.failed",
-                    "jobId": job_id,
-                    "requiresAuth": True,
-                    "domain": exc.domain,
-                    "authReason": exc.reason,
-                    "error": str(exc),
-                    "job": updated,
-                }
-            )
-        except (ConnectionError, TimeoutError) as exc:
-            msg = f"Ağ bağlantısı kesildi veya zaman aşımına uğradı ({exc}). Bağlantı dönünce Tekrar İndir ile devam edebilirsin."
-            logger.warning("Job %s network error: %s", job_id, exc)
-            updated = self.db.update_job(job_id, status="failed", stage="network_error", error=msg)
-            self.ws.broadcast_threadsafe(
-                {"type": "job.failed", "jobId": job_id, "error": msg, "job": updated}
-            )
-        except OSError as exc:
-            if exc.errno == errno.ENOSPC:
-                msg = "Disk dolu: indirme yazma sırasında durduruldu."
-                stage = "disk_full"
-            else:
-                msg = str(exc)
-                stage = "failed"
-            logger.error("Job %s OS error: %s", job_id, msg)
-            updated = self.db.update_job(job_id, status="failed", stage=stage, error=msg)
-            self.ws.broadcast_threadsafe(
-                {"type": "job.failed", "jobId": job_id, "error": msg, "job": updated}
-            )
-        except Exception as exc:
-            logger.error("Job %s failed: %s", job_id, exc)
-            updated = self.db.update_job(job_id, status="failed", stage="failed", error=str(exc))
-            self.ws.broadcast_threadsafe(
-                {"type": "job.failed", "jobId": job_id, "error": str(exc), "job": updated}
-            )
-        finally:
-            with self._lock:
-                self._cancel_events.pop(job_id, None)
-                self._pause_events.pop(job_id, None)
-                self._started.discard(job_id)
-            if self.notifier:
-                final = self.db.get_job(job_id)
-                if final and final.get("status") == "failed":
-                    self.notifier.failed(final)
 
-    def _execute_with_retry(
+        except DownloadCancelledError as exc:
+            if entry.restart_ev.is_set() and not self._shutdown:
+                requeued = self._requeue_for_restart(entry)
+                return
+            updated = self.db.update_job(
+                job_id, status="cancelled", stage="cancelled", error=str(exc), errorCategory="cancelled"
+            )
+            self.ws.broadcast_threadsafe({"type": "job.cancelled", "jobId": job_id, "job": updated})
+
+        except Exception as exc:
+            if entry.restart_ev.is_set() and not self._shutdown:
+                requeued = self._requeue_for_restart(entry)
+                return
+
+            category, clean_msg = classify_error(exc, entry.url)
+            if category == "rate_limited":
+                cd_ev = self.circuit_breaker.record_rate_limit(entry.domain)
+                if cd_ev:
+                    self.ws.broadcast_threadsafe({"type": "domain.cooldown", **cd_ev})
+
+            retry_cfg = self.db.get_settings().retry
+            allow_retry = bool(retry_cfg.categories.get(category, False))
+            if allow_retry and entry.attempts < retry_cfg.maxAttempts and not self._shutdown:
+                entry.attempts += 1
+                delay = compute_backoff_seconds(
+                    entry.attempts,
+                    base_sec=retry_cfg.backoffBaseSec,
+                    max_sec=retry_cfg.backoffMaxSec,
+                )
+                if category == "rate_limited":
+                    cd_rem = self.circuit_breaker.remaining_seconds(entry.domain)
+                    if cd_rem > delay:
+                        delay = cd_rem
+                retry_at_epoch = self._clock() + delay
+                retry_at_iso = datetime.fromtimestamp(retry_at_epoch, tz=timezone.utc).isoformat()
+                entry.retry_at_epoch = retry_at_epoch
+                entry.cancel_ev.clear()
+
+                updated = self.db.update_job(
+                    job_id,
+                    status="waiting_retry",
+                    stage="retry_in",
+                    attempts=entry.attempts,
+                    retryAt=retry_at_iso,
+                    errorCategory=category,
+                    error=clean_msg,
+                    speedBps=None,
+                    etaSeconds=int(round(delay)),
+                )
+                with self._lock:
+                    self._running.pop(job_id, None)
+                    self._started.discard(job_id)
+                    self._pending[job_id] = entry
+                    requeued = True
+                self.ws.broadcast_threadsafe(
+                    {
+                        "type": "job.progress",
+                        "jobId": job_id,
+                        "status": "waiting_retry",
+                        "stage": "retry_in",
+                        "attempts": entry.attempts,
+                        "retryAt": retry_at_iso,
+                        "errorCategory": category,
+                        "etaSeconds": int(round(delay)),
+                        "job": updated,
+                    }
+                )
+                logger.warning(
+                    "Job %s scheduled retry %d/%d in %.1fs (%s: %s)",
+                    job_id,
+                    entry.attempts,
+                    retry_cfg.maxAttempts,
+                    delay,
+                    category,
+                    clean_msg,
+                )
+                self._schedule_wake(delay)
+                return
+
+            # Terminal failure handling
+            if isinstance(exc, AuthRequiredError):
+                updated = self.db.update_job(
+                    job_id,
+                    status="failed",
+                    stage="auth_required",
+                    errorCategory="auth",
+                    error=f"AUTH_REQUIRED:{exc.domain}:{exc.reason}:{exc}",
+                )
+                self.ws.broadcast_threadsafe(
+                    {
+                        "type": "job.failed",
+                        "jobId": job_id,
+                        "requiresAuth": True,
+                        "domain": exc.domain,
+                        "authReason": exc.reason,
+                        "errorCategory": "auth",
+                        "error": str(exc),
+                        "job": updated,
+                    }
+                )
+            elif category == "disk_full":
+                msg = "Disk dolu: yeterli boş alan yok. Yer açtıktan sonra Tekrar İndir kullanabilirsin."
+                updated = self.db.update_job(
+                    job_id, status="failed", stage="disk_full", errorCategory="disk_full", error=msg
+                )
+                self.ws.broadcast_threadsafe(
+                    {"type": "job.failed", "jobId": job_id, "error": msg, "errorCategory": "disk_full", "job": updated}
+                )
+            elif category == "network":
+                msg = f"Ağ bağlantısı kesildi veya zaman aşımına uğradı ({exc}). Bağlantı dönünce Tekrar İndir ile devam edebilirsin."
+                updated = self.db.update_job(
+                    job_id, status="failed", stage="network_error", errorCategory="network", error=msg
+                )
+                self.ws.broadcast_threadsafe(
+                    {"type": "job.failed", "jobId": job_id, "error": msg, "errorCategory": "network", "job": updated}
+                )
+            else:
+                logger.error("Job %s failed (%s): %s", job_id, category, exc)
+                updated = self.db.update_job(
+                    job_id, status="failed", stage=category if category != "unknown" else "failed",
+                    errorCategory=category, error=clean_msg
+                )
+                self.ws.broadcast_threadsafe(
+                    {"type": "job.failed", "jobId": job_id, "error": clean_msg, "errorCategory": category, "job": updated}
+                )
+        finally:
+            if not requeued:
+                with self._lock:
+                    self._running.pop(job_id, None)
+                    self._pending.pop(job_id, None)
+                    self._cancel_events.pop(job_id, None)
+                    self._pause_events.pop(job_id, None)
+                    self._started.discard(job_id)
+                if self.notifier:
+                    final = self.db.get_job(job_id)
+                    if final and final.get("status") == "failed":
+                        self.notifier.failed(final)
+            self._dispatch()
+
+    def _requeue_for_restart(self, entry: _QueueEntry) -> bool:
+        with self._lock:
+            entry.restart_ev.clear()
+            entry.cancel_ev.clear()
+            self._running.pop(entry.job_id, None)
+            self._started.discard(entry.job_id)
+            self._pending[entry.job_id] = entry
+        self.db.update_job(entry.job_id, status="queued", stage="rate_limit_restarting")
+        return True
+
+    def _execute_with_extractor_update(
         self,
         fn: Callable[[Path | None], dict[str, Any]],
         cookiefile: Path | None,
@@ -353,20 +726,194 @@ class JobManager:
     ) -> dict[str, Any]:
         try:
             return fn(cookiefile)
-        except ExtractorOutdatedError as exc:
-            if self.auto_updater:
+        except Exception as exc:
+            category, _ = classify_error(exc)
+            if category == "extractor_outdated" and self.auto_updater:
                 logger.warning("Job %s hit extractor error (%s); triggering engine update + 1 retry", job_id, exc)
                 self.db.update_job(job_id, stage="updating_engine")
                 self.ws.broadcast_threadsafe(
                     {"type": "job.progress", "jobId": job_id, "status": "downloading", "stage": "updating_engine", "progress": 0}
                 )
-                updated_ok = self.auto_updater()
-                if updated_ok:
+                if self.auto_updater():
                     return fn(cookiefile)
             raise
 
     def _live_status(self, job_id: str) -> str:
         return "downloading" if job_id in self._started else "queued"
+
+    # ── Queue ordering & priority (F14.1) ──────────────────────────────────
+
+    def set_priority(self, job_id: str, priority: int) -> dict[str, Any] | None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        clamped = max(-10, min(10, int(priority)))
+        with self._lock:
+            entry = self._pending.get(job_id) or self._running.get(job_id)
+            if entry:
+                entry.priority = clamped
+        updated = self.db.update_job(job_id, priority=clamped)
+        self._broadcast_order()
+        self._dispatch()
+        return updated
+
+    def move(self, job_id: str, position: str | int) -> dict[str, Any] | None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        with self._lock:
+            entry = self._pending.get(job_id)
+            if not entry:
+                raise JobStateError("Yalnızca kuyrukta bekleyen işler sıralanabilir.")
+            ordered = [e for e in self._ordered_pending() if e.job_id != job_id]
+            if position == "top":
+                top_prio = max((e.priority for e in ordered), default=entry.priority)
+                min_order = min((e.queue_order for e in ordered), default=0)
+                entry.priority = max(entry.priority, top_prio)
+                entry.queue_order = min_order - 1
+            elif position == "bottom":
+                bot_prio = min((e.priority for e in ordered), default=entry.priority)
+                max_order = max((e.queue_order for e in ordered), default=0)
+                entry.priority = min(entry.priority, bot_prio)
+                entry.queue_order = max_order + 1
+            elif isinstance(position, int):
+                idx = max(0, min(len(ordered), position))
+                ordered.insert(idx, entry)
+                self._apply_sequence_locked(ordered)
+                updated = self.db.get_job(job_id)
+                self._broadcast_order()
+                return updated
+            else:
+                raise ValueError("Geçersiz konum.")
+            self.db.update_job(job_id, priority=entry.priority, queueOrder=entry.queue_order)
+        self._broadcast_order()
+        self._dispatch()
+        return self.db.get_job(job_id)
+
+    def reorder(self, ids: list[str]) -> list[str]:
+        with self._lock:
+            by_id = dict(self._pending)
+            ordered: list[_QueueEntry] = []
+            seen: set[str] = set()
+            for jid in ids:
+                if jid in by_id and jid not in seen:
+                    ordered.append(by_id[jid])
+                    seen.add(jid)
+            for e in self._ordered_pending():
+                if e.job_id not in seen:
+                    ordered.append(e)
+            self._apply_sequence_locked(ordered)
+            result_ids = [e.job_id for e in ordered]
+        self.ws.broadcast_threadsafe({"type": "queue.reordered", "ids": result_ids})
+        self._dispatch()
+        return result_ids
+
+    def _apply_sequence_locked(self, ordered: list[_QueueEntry]) -> None:
+        # Equalize priority on explicit manual reorder so sequence strictly follows queue_order
+        for idx, entry in enumerate(ordered, start=1):
+            entry.priority = 0
+            entry.queue_order = idx
+            self.db.update_job(entry.job_id, priority=0, queueOrder=idx)
+
+    def _broadcast_order(self) -> None:
+        with self._lock:
+            ids = [e.job_id for e in self._ordered_pending()]
+        self.ws.broadcast_threadsafe({"type": "queue.reordered", "ids": ids})
+
+    # ── Scheduling & live rate limit (F14.4, F14.5) ────────────────────────
+
+    def schedule_job(self, job_id: str, at_iso: str) -> dict[str, Any] | None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        if job["status"] not in ("queued", "paused", "scheduled", "waiting_retry"):
+            raise JobStateError("Yalnızca bekleyen veya zamanlanmış işler yeniden zamanlanabilir.")
+        dt = parse_iso_datetime(at_iso)
+        with self._lock:
+            entry = self._pending.get(job_id)
+            if not entry:
+                raise JobStateError("Bu iş kuyrukta beklemiyor.")
+            entry.scheduled_at_epoch = dt.timestamp()
+            entry.pause_ev.clear()
+        updated = self.db.update_job(job_id, status="scheduled", stage="scheduled", scheduledAt=dt.isoformat())
+        if updated:
+            self.ws.broadcast_threadsafe({"type": "job.progress", "jobId": job_id, "status": "scheduled", "stage": "scheduled", "job": updated})
+        self._dispatch()
+        return updated
+
+    def start_now(self, job_id: str) -> dict[str, Any] | None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        if job["status"] not in ("scheduled", "waiting_retry", "paused", "queued"):
+            raise JobStateError("Bu iş hemen başlatılacak durumda değil.")
+        with self._lock:
+            entry = self._pending.get(job_id)
+            if not entry:
+                raise JobStateError("Bu iş kuyrukta beklemiyor.")
+            entry.scheduled_at_epoch = None
+            entry.retry_at_epoch = None
+            entry.pause_ev.clear()
+            top_prio = max((e.priority for e in self._pending.values()), default=0)
+            min_order = min((e.queue_order for e in self._pending.values()), default=0)
+            entry.priority = max(entry.priority, top_prio)
+            entry.queue_order = min_order - 1
+        updated = self.db.update_job(
+            job_id,
+            status="queued",
+            stage="queued",
+            scheduledAt=None,
+            retryAt=None,
+            priority=entry.priority,
+            queueOrder=entry.queue_order,
+        )
+        self._dispatch()
+        return updated
+
+    def release_due_scheduled_jobs(self, now: datetime) -> int:
+        now_epoch = now.timestamp()
+        released = 0
+        with self._lock:
+            for entry in list(self._pending.values()):
+                if entry.scheduled_at_epoch is not None and entry.scheduled_at_epoch <= now_epoch:
+                    entry.scheduled_at_epoch = None
+                    self.db.update_job(entry.job_id, status="queued", stage="queued", scheduledAt=None)
+                    released += 1
+        if released:
+            self._dispatch()
+        return released
+
+    def release_due_retry_jobs(self, now: datetime) -> int:
+        now_epoch = now.timestamp()
+        released = 0
+        with self._lock:
+            for entry in list(self._pending.values()):
+                if entry.retry_at_epoch is not None and entry.retry_at_epoch <= now_epoch:
+                    entry.retry_at_epoch = None
+                    self.db.update_job(entry.job_id, status="queued", stage="queued", retryAt=None)
+                    released += 1
+        if released:
+            self._dispatch()
+        return released
+
+    def set_job_rate_limit(self, job_id: str, bps: int | None) -> dict[str, Any] | None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        clean_bps = int(bps) if (bps is not None and int(bps) > 0) else None
+        opts_dict = dict(job.get("options") or {})
+        opts_dict["rateLimitBps"] = clean_bps
+        updated = self.db.update_job(job_id, options=opts_dict)
+        with self._lock:
+            entry = self._pending.get(job_id) or self._running.get(job_id)
+            if entry:
+                entry.options = DownloadOptions.model_validate(opts_dict)
+                if job_id in self._running:
+                    entry.restart_ev.set()
+                    entry.cancel_ev.set()
+        return updated
+
+    # ── Core job controls (pause/resume/cancel/retry/delete/bulk) ──────────
 
     def pause(self, job_id: str) -> dict[str, Any] | None:
         job = self.db.get_job(job_id)
@@ -399,6 +946,7 @@ class JobManager:
         updated = self.db.update_job(job_id, status=status_, stage=status_)
         if updated:
             self.ws.broadcast_threadsafe({"type": "job.resumed", "jobId": job_id, "job": updated})
+        self._dispatch()
         return updated
 
     def pause_all(self) -> None:
@@ -417,6 +965,7 @@ class JobManager:
                 status_ = self._live_status(job_id)
                 self.db.update_job(job_id, status=status_, stage=status_)
         self.ws.broadcast_threadsafe({"type": "queue.state", "paused": False})
+        self._dispatch()
 
     def cancel(self, job_id: str) -> dict[str, Any] | None:
         job = self.db.get_job(job_id)
@@ -431,18 +980,35 @@ class JobManager:
             pev = self._pause_events.get(job_id)
             if pev:
                 pev.clear()
-        updated = self.db.update_job(job_id, status="cancelled", stage="cancelled")
+            # If still waiting in pending queue, drop immediately
+            if job_id in self._pending:
+                self._pending.pop(job_id, None)
+                self._cancel_events.pop(job_id, None)
+                self._pause_events.pop(job_id, None)
+        updated = self.db.update_job(job_id, status="cancelled", stage="cancelled", errorCategory="cancelled")
         if updated:
             self.ws.broadcast_threadsafe({"type": "job.cancelled", "jobId": job_id, "job": updated})
+        self._dispatch()
         return updated
 
-    def delete(self, job_id: str) -> bool:
-        """Delete the record; a job that is still running is cancelled first (files are kept)."""
+    def delete(self, job_id: str, *, delete_files: bool = False) -> bool:
+        """Delete the record; active jobs are cancelled first. If delete_files=True, move files to Recycle Bin."""
         job = self.db.get_job(job_id)
         if not job:
             return False
         if job["status"] in ACTIVE_STATUSES:
             self.cancel(job_id)
+        if delete_files:
+            root = Path(self.db.get_settings().downloadDir).expanduser().resolve()
+            candidates: list[Path] = []
+            if job.get("outputPath"):
+                candidates.append(Path(job["outputPath"]))
+            for f in job.get("outputFiles") or []:
+                p = Path(f)
+                if p not in candidates:
+                    candidates.append(p)
+            for p in candidates:
+                send_to_trash(p, root)
         return self.db.delete_job(job_id)
 
     def retry(self, job_id: str) -> dict[str, Any] | None:
@@ -450,8 +1016,59 @@ class JobManager:
         if not existing:
             return None
         opts = DownloadOptions.model_validate(existing.get("options") or {})
-        req = DownloadRequest(url=existing["url"], options=opts, title=existing.get("title"))
+        req = DownloadRequest(
+            url=existing["url"],
+            options=opts,
+            title=existing.get("title"),
+            priority=int(existing.get("priority") or 0),
+            source=existing.get("source") or "api",
+            tags=list(existing.get("tags") or []),
+        )
         return self.enqueue(req)
+
+    def bulk_action(self, ids: list[str], action: str, value: Any = None) -> dict[str, Any]:
+        results: list[dict[str, Any]] = []
+        succeeded = 0
+        failed = 0
+        for job_id in ids:
+            try:
+                out_job: dict[str, Any] | None = None
+                if action == "pause":
+                    out_job = self.pause(job_id)
+                elif action == "resume":
+                    out_job = self.resume(job_id)
+                elif action == "cancel":
+                    out_job = self.cancel(job_id)
+                elif action == "retry":
+                    out_job = self.retry(job_id)
+                elif action == "priority":
+                    if value is None:
+                        raise ValueError("Öncelik değeri gerekli.")
+                    out_job = self.set_priority(job_id, int(value))
+                elif action == "delete":
+                    ok = self.delete(job_id, delete_files=False)
+                    if not ok:
+                        raise KeyError("İş bulunamadı.")
+                elif action == "delete_with_files":
+                    ok = self.delete(job_id, delete_files=True)
+                    if not ok:
+                        raise KeyError("İş bulunamadı.")
+                else:
+                    raise ValueError(f"Desteklenmeyen toplu işlem: {action}")
+
+                if action not in ("delete", "delete_with_files") and out_job is None:
+                    raise KeyError("İş bulunamadı.")
+                results.append({"id": job_id, "ok": True, "error": None, "job": out_job})
+                succeeded += 1
+            except Exception as exc:
+                results.append({"id": job_id, "ok": False, "error": str(exc), "job": None})
+                failed += 1
+        return {"results": results, "succeeded": succeeded, "failed": failed}
+
+    def clear_jobs(self, status_val: str) -> int:
+        if status_val not in ("completed", "failed", "cancelled"):
+            raise ValueError("Yalnızca completed, failed veya cancelled işler temizlenebilir.")
+        return self.db.clear_jobs_by_status(status_val)
 
     def _job_paths(self, job_id: str) -> tuple[Path | None, list[Path]]:
         """The job's output path and files, all checked to be inside the download folder."""
@@ -480,7 +1097,6 @@ class JobManager:
         if existing:
             target = existing[0]
         else:
-            # The file was moved/deleted: still show the folder it was in, if that is left.
             parent = (output or files[0]).parent
             if not parent.exists():
                 raise FileNotFoundError("İndirilen dosya artık mevcut değil.")

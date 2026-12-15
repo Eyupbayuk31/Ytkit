@@ -5,3 +5,7 @@ Bu dosya özellik fazları boyunca eklenen yeni/genişletilen ekran ve bileşenl
 | # | Bileşen / ekran | Dosya | Faz | Durumlar | Not |
 | - | --- | --- | --- | --- | --- |
 | 1 | Pano algılama eylem seçici | dashboard/src/App.tsx | F13 | kapalı, açık (bildir / panel / kuyruk) | Ayarlar sayfasında mevcut `Segmented` bileşeniyle işlevsel olarak eklendi |
+| 2 | Kuyruk öncelik & sıralama düğmeleri | dashboard/src/App.tsx | F14 | bekleyen, zamanlanmış, yeniden deneme | "En üste al / En alta al / Şimdi başlat" eklendi; sürükle-bırak tasarım turuna bırakıldı |
+| 3 | Kuyruk & Geçmiş çoklu seçim çubuğu | dashboard/src/App.tsx | F14 | seçili yok, N seçili | Onay kutusu + toplu işlem çubuğu eklendi; görsel hizalama tasarım turunda |
+| 4 | Alan adı devre kesici (cooldown) uyarısı | dashboard/src/App.tsx | F14 | boş, aktif cooldown | Kuyruk üstünde düz panel olarak gösteriliyor |
+| 5 | Zamanlama / sessiz saatler ayar paneli | dashboard/src/App.tsx | F14 | kapalı, sessiz saat, etkin saat, hız takvimi | API ve `UserSettings` hazır; detaylı zamanlama editörü tasarım turunda |

@@ -117,6 +117,8 @@ export interface JobSummary {
   priority?: number;
   attempts?: number;
   scheduledAt?: string | null;
+  retryAt?: string | null;
+  errorCategory?: string | null;
   source?: string;
   subscriptionId?: string | null;
   parentId?: string | null;

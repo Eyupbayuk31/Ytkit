@@ -112,13 +112,40 @@ Bitmemiş işi iptal eder (aksi durumda `409`).
 Mevcut işin seçenekleriyle yeni bir indirme işi kuyruğa ekler (`202 Accepted`).
 
 ### `DELETE /api/jobs/{job_id}`
-İş kaydını veritabanından siler (aktifse önce iptal eder; dosyalar korunur).
+İş kaydını veritabanından siler (aktifse önce iptal eder). `?deleteFiles=true` verilirse indirme klasörü içindeki çıktı dosyalarını Geri Dönüşüm Kutusu'na taşır (kalıcı silme yapılmaz).
+
+### `POST /api/jobs/{job_id}/priority`
+İş önceliğini `-10..10` aralığında ayarlar (`{ "priority": 5 }`).
+
+### `POST /api/jobs/{job_id}/move`
+Kuyrukta bekleyen işi sıranın en üstüne (`"top"`), en altına (`"bottom"`) veya belirtilen indekse (`int`) taşır.
+
+### `POST /api/jobs/reorder`
+Kuyrukta bekleyen işleri verilen kimlik sırasına göre yeniden sıralar (`{ "ids": [...] }`).
+
+### `POST /api/jobs/{job_id}/schedule`
+Bekleyen veya duraklatılmış işi belirli bir zamana erteler (`{ "at": "2026-12-16T02:00:00+03:00" }`).
+
+### `POST /api/jobs/{job_id}/start-now`
+Zamanlanmış veya yeniden deneme bekleyen işi hemen kuyruğun başına alır.
+
+### `POST /api/jobs/{job_id}/rate-limit`
+İşe özel hız sınırını (`{ "bps": 524288 | null }`) ayarlar; çalışan işlerde `.part` dosyasını koruyarak yeni hız sınırıyla canlı devam ettirir.
+
+### `POST /api/jobs/bulk`
+Birden fazla iş üzerinde toplu işlem uygular (`action`: `pause|resume|cancel|retry|delete|delete_with_files|priority`).
+
+### `POST /api/jobs/clear`
+Belirtilen durumdaki (`completed|failed|cancelled`) geçmiş iş kayıtlarını temizler (dosyalara dokunmaz).
 
 ### `POST /api/queue/pause`
 Tüm aktif ve bekleyen kuyruğu duraklatır.
 
 ### `POST /api/queue/resume`
 Duraklatılmış kuyruğu devam ettirir.
+
+### `GET /api/queue/cooldowns`
+Aktif alan adı devre kesicilerini (`cooldowns`) ve güncel sessiz saat / hız sınırı zamanlama politikasını (`schedulePolicy`) döner.
 
 ### `GET /api/archive`
 İndirme arşivindeki kayıt sayısını ve son 200 girdiyi döner.
@@ -170,8 +197,8 @@ Dönen servis loglarını (çerezler asla yazılmaz) son `limit` satır olarak d
 Sunucu aşağıdaki JSON olaylarını yayınlar:
 
 - `connected`, `pong`
-- `job.created`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`
-- `queue.state`
+- `job.created`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`, `job.needs_auth`
+- `queue.state`, `queue.reordered`, `domain.cooldown`
 - `clipboard.detected` (`{ url, platform, detectedAt, action }`)
 - `pair.requests`, `onboarding.updated`
 - `update.status`, `health.updated`, `adapter.warning`

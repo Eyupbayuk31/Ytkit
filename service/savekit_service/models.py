@@ -187,6 +187,10 @@ class JobRecord(BaseModel):
     priority: int = 0
     attempts: int = 0
     scheduledAt: str | None = None
+    retryAt: str | None = None
+    errorCategory: str | None = None
+    queueOrder: int = 0
+    requiresCookies: bool = False
     source: str = "api"
     subscriptionId: str | None = None
     parentId: str | None = None
