@@ -64,9 +64,25 @@ def migrate_v3_queue_engine_v2(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_scheduled ON jobs (status, scheduled_at)")
 
 
+def migrate_v4_rules_and_reorganize(conn: sqlite3.Connection) -> None:
+    """F19: Add applied_rule column to jobs and reorganize_log table for undoable bulk moves."""
+    _add_column_if_missing(conn, "jobs", "applied_rule", "TEXT")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reorganize_log (
+            op_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            entries_json TEXT NOT NULL,
+            undone_at TEXT
+        )
+        """
+    )
+
+
 MIGRATIONS: list[tuple[int, MigrationFn]] = [
     (2, migrate_v2_job_fields),
     (3, migrate_v3_queue_engine_v2),
+    (4, migrate_v4_rules_and_reorganize),
 ]
 
 

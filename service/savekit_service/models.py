@@ -123,6 +123,9 @@ class DownloadOptions(BaseModel):
     playlistRange: str | None = None
     rateLimitBps: int | None = None
     preferNoWatermark: bool = True
+    targetFolder: str | None = None
+    filenameTemplate: str | None = None
+    postProcess: list[str] = Field(default_factory=list)
 
 
 JobSource = Literal["panel", "extension", "clipboard", "subscription", "cli", "import", "api"]
@@ -135,6 +138,9 @@ class DownloadRequest(BaseModel):
     items: list[int] | None = None
     cookiesRef: str | None = None
     title: str | None = None
+    uploader: str | None = None
+    duration: float | None = None
+    mediaType: str | None = None
     source: JobSource = "api"
     priority: int = Field(default=0, ge=-10, le=10)
     scheduledAt: str | None = None
@@ -199,6 +205,7 @@ class JobRecord(BaseModel):
     thumbnailUrl: str | None = None
     fileHash: str | None = None
     tags: list[str] = Field(default_factory=list)
+    appliedRule: str | None = None
     createdAt: str
     updatedAt: str
     completedAt: str | None = None

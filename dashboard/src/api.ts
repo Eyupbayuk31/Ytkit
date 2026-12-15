@@ -63,6 +63,7 @@ export interface JobRecord {
   thumbnailUrl?: string | null;
   fileHash?: string | null;
   tags?: string[];
+  appliedRule?: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -86,6 +87,29 @@ export interface UserSettings {
   settingsVersion?: number;
   downloadDir: string;
   filenameTemplate: string;
+  onConflict?: 'rename' | 'skip' | 'overwrite';
+  stripEmoji?: boolean;
+  rules?: Array<{
+    id?: string | null;
+    name: string;
+    enabled: boolean;
+    condition: {
+      platform?: string | null;
+      mediaType?: string | null;
+      uploader?: string | null;
+      durationGt?: number | null;
+      durationLt?: number | null;
+      titleMatches?: string | null;
+      source?: string | null;
+    };
+    action: {
+      folder?: string | null;
+      template?: string | null;
+      preset?: string | null;
+      postProcess?: string[];
+      tags?: string[];
+    };
+  }>;
   maxConcurrent: number;
   rateLimitBps: number | null;
   autoStart: boolean;

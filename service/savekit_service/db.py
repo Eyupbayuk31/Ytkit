@@ -301,6 +301,7 @@ class Database:
             "thumbnailUrl": row["thumbnail_url"] if "thumbnail_url" in keys else None,
             "fileHash": row["file_hash"] if "file_hash" in keys else None,
             "tags": tags,
+            "appliedRule": row["applied_rule"] if "applied_rule" in keys else None,
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
             "completedAt": row["completed_at"],
@@ -327,6 +328,7 @@ class Database:
         stage: str = "queued",
         queue_order: int | None = None,
         requires_cookies: bool = False,
+        applied_rule: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         tags_json = json.dumps(tags, ensure_ascii=False) if tags else None
@@ -340,8 +342,8 @@ class Database:
                     id, url, platform, title, status, stage, progress,
                     options_json, priority, attempts, scheduled_at, source,
                     subscription_id, parent_id, media_id, duration, thumbnail_url,
-                    tags, queue_order, requires_cookies, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    tags, queue_order, requires_cookies, applied_rule, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -362,6 +364,7 @@ class Database:
                     tags_json,
                     int(queue_order),
                     1 if requires_cookies else 0,
+                    applied_rule,
                     now,
                     now,
                 ),
@@ -433,6 +436,7 @@ class Database:
             "thumbnailUrl": "thumbnail_url",
             "fileHash": "file_hash",
             "tags": "tags",
+            "appliedRule": "applied_rule",
             "options": "options_json",
             "completedAt": "completed_at",
         }
@@ -504,3 +508,26 @@ class Database:
                 """,
                 (platform, media_id, url, file_path, utc_now_iso()),
             )
+
+    def save_reorganize_op(self, op_id: str, entries: list[dict[str, Any]]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO reorganize_log (op_id, created_at, entries_json) VALUES (?, ?, ?)",
+                (op_id, utc_now_iso(), json.dumps(entries, ensure_ascii=False)),
+            )
+
+    def get_reorganize_op(self, op_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM reorganize_log WHERE op_id = ?", (op_id,)).fetchone()
+        if not row:
+            return None
+        return {
+            "opId": row["op_id"],
+            "createdAt": row["created_at"],
+            "entries": json.loads(row["entries_json"]),
+            "undoneAt": row["undone_at"],
+        }
+
+    def mark_reorganize_undone(self, op_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE reorganize_log SET undone_at = ? WHERE op_id = ?", (utc_now_iso(), op_id))

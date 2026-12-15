@@ -127,10 +127,39 @@ class BandwidthRule(BaseModel):
     limitBps: int = Field(default=2 * 1024 * 1024, ge=1024)
 
 
+class RuleCondition(BaseModel):
+    platform: str | None = None
+    mediaType: str | None = None
+    uploader: str | None = None
+    durationGt: float | None = Field(default=None, ge=0.0)
+    durationLt: float | None = Field(default=None, ge=0.0)
+    titleMatches: str | None = Field(default=None, max_length=200)
+    source: str | None = None
+
+
+class RuleAction(BaseModel):
+    folder: str | None = None
+    template: str | None = None
+    preset: str | None = None
+    postProcess: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+
+
+class DownloadRule(BaseModel):
+    id: str | None = None
+    name: str = ""
+    enabled: bool = True
+    condition: RuleCondition = Field(default_factory=RuleCondition)
+    action: RuleAction = Field(default_factory=RuleAction)
+
+
 class UserSettings(BaseModel):
     settingsVersion: int = Field(default=CURRENT_SETTINGS_VERSION, ge=1)
     downloadDir: str = Field(default_factory=lambda: str(default_download_dir()))
     filenameTemplate: str = "{platform}/{uploader}/{date}_{title}.{ext}"
+    onConflict: Literal["rename", "skip", "overwrite"] = "rename"
+    stripEmoji: bool = False
+    rules: list[DownloadRule] = Field(default_factory=list)
     maxConcurrent: int = Field(default=3, ge=1, le=8)
     rateLimitBps: int | None = Field(default=None, ge=0)
     autoStart: bool = True

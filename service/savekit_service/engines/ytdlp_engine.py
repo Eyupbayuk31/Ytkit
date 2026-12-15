@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -20,7 +19,7 @@ from ..models import (
     SubtitleInfo,
     ThumbnailInfo,
 )
-from ..security import sanitize_filename_part
+from ..naming import to_ytdlp_outtmpl
 
 logger = logging.getLogger("savekit.ytdlp")
 
@@ -462,18 +461,14 @@ class YtDlpEngine:
             if d.get("status") == "started":
                 progress_cb({"stage": "processing", "progress": 99.2})
 
-        # Convert SaveKit template {platform}/{uploader}/{date}_{title}.{ext} into yt-dlp outtmpl
-        today = datetime.now().strftime("%Y-%m-%d")
-        yt_template = (
-            filename_template.replace("{platform}", sanitize_filename_part(platform))
-            .replace("{uploader}", "%(uploader,channel,creator|Bilinmeyen)s")
-            .replace("{date}", f"%(upload_date>%Y-%m-%d|{today})s")
-            .replace("{title}", "%(title).120s")
-            .replace("{ext}", "%(ext)s")
+        # Convert SaveKit template into yt-dlp outtmpl via centralized naming engine (F19.1)
+        effective_template = options.filenameTemplate or filename_template
+        outtmpl = to_ytdlp_outtmpl(
+            effective_template,
+            platform=platform,
+            download_root=download_root,
+            subdir=options.targetFolder,
         )
-        # Prevent path traversal in user template
-        yt_template = yt_template.replace("..", "_")
-        outtmpl = str(download_root / yt_template)
 
         opts = self._base_opts(cookiefile)
         opts.update(

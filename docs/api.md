@@ -175,6 +175,15 @@ Ayarları kısmi olarak birleştirerek günceller (`presets` ve `sponsorblock` a
 ### `GET /api/clipboard/recent`
 Pano izleyici durumunu (`watching`, `action`) ve son algılanan en fazla 50 desteklenen bağlantıyı (`items`) döner.
 
+### `POST /api/naming/preview`
+Dosya adı şablonunu örnek (veya belirtilen `sample` iş kaydı) verisiyle önizler; Windows güvenli yol ve uyarı listesi döner (`{ "template": "...", "sample": null, "stripEmoji": false }`).
+
+### `POST /api/library/reorganize`
+Tamamlanan iş dosyalarını yeni dosya adı şablonuna göre toplu yeniden adlandırır/taşır (`dryRun: true` ile önizleme, `dryRun: false` ile uygulama + geri alma `opId`).
+
+### `POST /api/library/reorganize/{op_id}/undo`
+Daha önce uygulanan toplu yeniden adlandırma/taşıma işlemini geri alır ve veritabanı yollarını eski haline döndürür.
+
 ### `GET /api/updates/status`
 Motor sürümleri, son güncelleme durumu ve otomatik başlatma kaydını döner.
 

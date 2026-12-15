@@ -36,6 +36,7 @@ from . import onboarding as onboarding_mod
 from .onboarding import OnboardingState
 from .notifications import DownloadNotifier, ensure_icon, register_app_identity
 from .models import CookieUploadRequest, DownloadRequest, InfoRequest, OpenFolderRequest
+from .naming import SAMPLE_METADATA, render_template_path
 from .platform_health import PlatformHealthMonitor
 from .scheduler import QueueScheduler
 from .security import ALLOWED_ORIGIN_RE, PairingManager, PairRequests, require_token, validate_public_url
@@ -147,6 +148,20 @@ class JobBulkRequest(BaseModel):
 
 class JobClearRequest(BaseModel):
     status: str
+
+
+class NamingPreviewRequest(BaseModel):
+    template: str
+    sample: str | None = None
+    stripEmoji: bool | None = None
+    folder: str | None = None
+
+
+class ReorganizeRequest(BaseModel):
+    template: str
+    ids: list[str] | None = None
+    platform: str | None = None
+    dryRun: bool = True
 
 
 def create_app(config: ServiceConfig | None = None) -> FastAPI:
@@ -788,6 +803,64 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             "watching": clipboard_watcher.enabled,
             "action": settings.clipboardAction,
         }
+
+    @app.post("/api/naming/preview")
+    async def post_naming_preview(
+        body: NamingPreviewRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        settings = db.get_settings()
+        root = Path(settings.downloadDir).expanduser().resolve()
+        meta = dict(SAMPLE_METADATA)
+        if body.sample:
+            job = db.get_job(body.sample)
+            if job:
+                ext = Path(job["outputPath"]).suffix.lstrip(".") if job.get("outputPath") else "mp4"
+                meta.update(
+                    {
+                        "platform": job.get("platform") or meta["platform"],
+                        "uploader": job.get("uploader") or meta["uploader"],
+                        "title": job.get("title") or meta["title"],
+                        "id": job.get("mediaId") or job.get("id") or meta["id"],
+                        "uploadDate": (job.get("completedAt") or job.get("createdAt") or "")[:10] or meta["uploadDate"],
+                        "duration": job.get("duration") if job.get("duration") is not None else meta["duration"],
+                        "ext": ext or "mp4",
+                    }
+                )
+        strip_emoji = settings.stripEmoji if body.stripEmoji is None else body.stripEmoji
+        rendered, warnings = render_template_path(
+            body.template, meta, root, strip_emoji=strip_emoji, subdir=body.folder
+        )
+        try:
+            rel = str(rendered.relative_to(root))
+        except ValueError:
+            rel = rendered.name
+        return {"path": str(rendered), "relativePath": rel, "warnings": warnings}
+
+    @app.post("/api/library/reorganize")
+    async def post_library_reorganize(
+        body: ReorganizeRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            jobs.reorganize_files,
+            template=body.template,
+            ids=body.ids,
+            platform=body.platform,
+            dry_run=body.dryRun,
+        )
+
+    @app.post("/api/library/reorganize/{op_id}/undo")
+    async def post_library_reorganize_undo(
+        op_id: str,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(jobs.undo_reorganize, op_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     @app.get("/api/updates/status")
     async def get_updates_status(_: str = Depends(require_token)) -> dict[str, Any]:

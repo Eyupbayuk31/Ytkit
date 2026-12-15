@@ -112,3 +112,8 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 - **Açılışta yarım kalan işler:** `resumeInterruptedOnStart` (varsayılan `true`) açıkken önceki oturumdan kalan işler yeniden kuyruğa alınır (`paused` olanlar duraklatılmış kalır); geçici çerez gerektiren işler çerez TTL'i dolduğu için `needs_auth` durumuna çekilir. Kapalıysa ADR-017 davranışı korunur.
 - **Zamanlama ve canlı hız sınırı:** `scheduler.py` gelecekteki işleri, sessiz saatleri (`pause`/`limit`), etkin saatleri ve gün/saat hız kurallarını saat enjekte edilebilir şekilde değerlendirir. Çalışan işin hız sınırı değişince `.part` korunarak motor yeniden başlatılır.
 - **Dosyayla silme (`trash.py`):** `DELETE /api/jobs/{id}?deleteFiles=true` yalnızca indirme kökü içindeki dosyaları Windows `SHFileOperationW` (`FOF_ALLOWUNDO`) ile Geri Dönüşüm Kutusu'na taşır; kalıcı silme yapılmaz.
+
+## ADR-023: Merkezi Dosya Adlandırma Şablonu ve Kural Motoru (F19)
+- **Merkezi şablon motoru (`naming.py`):** Tüm belirteçler (`{title:40}`, `{uploader|unknown}`, `{date:%Y-%m}`, `{resolution}`, `{id}`, `{playlist_index}` vb.), Windows ayrılmış ad/karakter temizliği, isteğe bağlı emoji temizliği (`stripEmoji`) ve 240 karakter toplam yol sınırı tek yerde uygulanır; `ytdlp_engine.py` bu modülü kullanır.
+- **Kural motoru (`rules.py`):** `settings.rules` iş başlamadan önce sıralı değerlendirilir; ilk eşleşen kural klasör, şablon, hazır ayar, son işlem ve etiket uygular (`appliedRule`). Kullanıcı regex'leri 200 karakter ve iç içe niceleyici (ReDoS) korumasıyla sınırlandırılır.
+- **Geri alınabilir toplu düzenleme:** `POST /api/library/reorganize` yalnızca indirme kökü içindeki dosyaları taşır, tüm taşımaları `reorganize_log` tablosuna kaydeder ve `/undo` ile eksiksiz geri alır.

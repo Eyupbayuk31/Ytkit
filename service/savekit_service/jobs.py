@@ -26,7 +26,9 @@ from .engines.ytdlp_engine import (
     extract_domain,
 )
 from .models import DownloadOptions, DownloadRequest
+from .naming import render_template_path, resolve_conflict
 from .notifications import DownloadNotifier
+from .rules import RuleEvaluationContext, evaluate_rules
 from .scheduler import SchedulePolicy, parse_iso_datetime
 from .trash import send_to_trash
 from .ws import ConnectionManager
@@ -372,7 +374,51 @@ class JobManager:
 
     def enqueue(self, request: DownloadRequest) -> dict[str, Any]:
         platform = detect_platform(request.url)
-        options = self._merge_preset(platform, request)
+        settings = self.db.get_settings()
+
+        # Evaluate rule engine (F19.3) before merging preset/options
+        inferred_media_type = request.mediaType or (
+            "audio" if request.options.mode == "audio" else (
+                "image" if request.options.mode == "image" else "video"
+            )
+        )
+        rule_ctx = RuleEvaluationContext(
+            platform=platform,
+            media_type=inferred_media_type,
+            uploader=request.uploader,
+            duration=request.duration,
+            title=request.title,
+            source=request.source,
+        )
+        matched_rule = evaluate_rules(settings.rules, rule_ctx)
+
+        effective_request = request
+        applied_rule_name: str | None = None
+        merged_tags = list(request.tags)
+        if matched_rule is not None:
+            applied_rule_name = matched_rule.rule_name
+            req_data = request.model_dump()
+            if matched_rule.preset and not request.preset:
+                req_data["preset"] = matched_rule.preset
+            opts_data = dict(req_data["options"])
+            if matched_rule.folder and not opts_data.get("targetFolder"):
+                opts_data["targetFolder"] = matched_rule.folder
+            if matched_rule.template and not opts_data.get("filenameTemplate"):
+                opts_data["filenameTemplate"] = matched_rule.template
+            if matched_rule.post_process:
+                existing_pp = list(opts_data.get("postProcess") or [])
+                for rec in matched_rule.post_process:
+                    if rec not in existing_pp:
+                        existing_pp.append(rec)
+                opts_data["postProcess"] = existing_pp
+            req_data["options"] = opts_data
+            for tag in matched_rule.tags:
+                if tag not in merged_tags:
+                    merged_tags.append(tag)
+            req_data["tags"] = merged_tags
+            effective_request = DownloadRequest.model_validate(req_data)
+
+        options = self._merge_preset(platform, effective_request)
         job_id = f"job_{uuid.uuid4().hex[:12]}"
 
         now_epoch = self._clock()
@@ -380,8 +426,8 @@ class JobManager:
         sched_iso: str | None = None
         initial_status = "queued"
         initial_stage = "queued"
-        if request.scheduledAt:
-            dt = parse_iso_datetime(request.scheduledAt)
+        if effective_request.scheduledAt:
+            dt = parse_iso_datetime(effective_request.scheduledAt)
             sched_iso = dt.isoformat()
             if dt.timestamp() > now_epoch:
                 sched_epoch = dt.timestamp()
@@ -390,31 +436,33 @@ class JobManager:
 
         job = self.db.create_job(
             job_id=job_id,
-            url=request.url,
+            url=effective_request.url,
             platform=platform,
-            title=request.title or request.url,
+            title=effective_request.title or effective_request.url,
             options=options.model_dump(),
-            priority=request.priority,
+            priority=effective_request.priority,
             scheduled_at=sched_iso,
-            source=request.source,
-            subscription_id=request.subscriptionId,
-            parent_id=request.parentId,
-            tags=request.tags,
+            source=effective_request.source,
+            subscription_id=effective_request.subscriptionId,
+            parent_id=effective_request.parentId,
+            duration=effective_request.duration,
+            tags=merged_tags,
             status=initial_status,
             stage=initial_stage,
-            requires_cookies=bool(request.cookiesRef),
+            requires_cookies=bool(effective_request.cookiesRef),
+            applied_rule=applied_rule_name,
         )
         entry = _QueueEntry(
             job_id=job_id,
-            url=request.url,
-            domain=extract_domain(request.url),
+            url=effective_request.url,
+            domain=extract_domain(effective_request.url),
             options=options,
-            items=request.items,
-            cookies_ref=request.cookiesRef,
+            items=effective_request.items,
+            cookies_ref=effective_request.cookiesRef,
             priority=int(job.get("priority") or 0),
             queue_order=int(job.get("queueOrder") or 0),
             scheduled_at_epoch=sched_epoch,
-            requires_cookies=bool(request.cookiesRef),
+            requires_cookies=bool(effective_request.cookiesRef),
         )
         if self._global_paused and initial_status == "queued":
             entry.pause_ev.set()
@@ -1117,3 +1165,115 @@ class JobManager:
             raise FileNotFoundError("İndirilen dosya artık mevcut değil.")
         shell_open.open_default(media[0])
         return media[0]
+
+    # ── F19.4: Bulk reorganize & undo ──────────────────────────────────────
+
+    def reorganize_files(
+        self,
+        *,
+        template: str,
+        ids: list[str] | None = None,
+        platform: str | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        settings = self.db.get_settings()
+        root = Path(settings.downloadDir).expanduser().resolve()
+        if ids:
+            candidates = [j for j in (self.db.get_job(jid) for jid in ids) if j is not None]
+        else:
+            candidates = self.db.list_jobs(status="completed", platform=platform, limit=500)
+
+        plan: list[dict[str, Any]] = []
+        applied_entries: list[dict[str, Any]] = []
+
+        for job in candidates:
+            if job.get("status") != "completed" or not job.get("outputPath"):
+                continue
+            old_path = Path(job["outputPath"]).resolve()
+            try:
+                old_path.relative_to(root)
+            except ValueError:
+                continue
+            if not old_path.is_file():
+                continue
+
+            meta = {
+                "platform": job.get("platform"),
+                "uploader": job.get("uploader"),
+                "title": job.get("title") or old_path.stem,
+                "id": job.get("mediaId") or job.get("id"),
+                "uploadDate": (job.get("completedAt") or job.get("createdAt") or "")[:10],
+                "duration": job.get("duration"),
+                "ext": old_path.suffix.lstrip(".") or "mp4",
+            }
+            target_path, warnings = render_template_path(
+                template, meta, root, strip_emoji=settings.stripEmoji
+            )
+            if target_path == old_path:
+                continue
+
+            resolved_target, skipped = resolve_conflict(target_path, settings.onConflict)
+            item = {
+                "jobId": job["id"],
+                "oldPath": str(old_path),
+                "newPath": str(resolved_target) if resolved_target else None,
+                "skipped": skipped,
+                "warnings": warnings,
+            }
+            plan.append(item)
+
+            if not dry_run and not skipped and resolved_target is not None:
+                resolved_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(old_path), str(resolved_target))
+                old_files = list(job.get("outputFiles") or [])
+                new_files = [
+                    str(resolved_target) if Path(f).resolve() == old_path else f for f in old_files
+                ] or [str(resolved_target)]
+                self.db.update_job(job["id"], outputPath=str(resolved_target), outputFiles=new_files)
+                applied_entries.append(
+                    {"jobId": job["id"], "oldPath": str(old_path), "newPath": str(resolved_target)}
+                )
+
+        op_id: str | None = None
+        if not dry_run and applied_entries:
+            op_id = f"reorg_{uuid.uuid4().hex[:10]}"
+            self.db.save_reorganize_op(op_id, applied_entries)
+
+        return {
+            "dryRun": dry_run,
+            "opId": op_id,
+            "count": len(plan) if dry_run else len(applied_entries),
+            "items": plan,
+        }
+
+    def undo_reorganize(self, op_id: str) -> dict[str, Any]:
+        op = self.db.get_reorganize_op(op_id)
+        if not op:
+            raise FileNotFoundError("Yeniden düzenleme işlemi bulunamadı.")
+        if op.get("undoneAt"):
+            raise JobStateError("Bu yeniden düzenleme işlemi zaten geri alındı.")
+
+        root = Path(self.db.get_settings().downloadDir).expanduser().resolve()
+        restored = 0
+        for entry in reversed(op["entries"]):
+            cur = Path(entry["newPath"]).resolve()
+            orig = Path(entry["oldPath"]).resolve()
+            try:
+                cur.relative_to(root)
+                orig.relative_to(root)
+            except ValueError:
+                continue
+            if cur.exists() and not orig.exists():
+                orig.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(cur), str(orig))
+                job = self.db.get_job(entry["jobId"])
+                if job:
+                    files = [
+                        str(orig) if Path(f).resolve() == cur else f
+                        for f in (job.get("outputFiles") or [])
+                    ] or [str(orig)]
+                    self.db.update_job(entry["jobId"], outputPath=str(orig), outputFiles=files)
+                restored += 1
+
+        self.db.mark_reorganize_undone(op_id)
+        return {"ok": True, "opId": op_id, "restored": restored}
