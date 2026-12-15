@@ -117,3 +117,9 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 - **Merkezi şablon motoru (`naming.py`):** Tüm belirteçler (`{title:40}`, `{uploader|unknown}`, `{date:%Y-%m}`, `{resolution}`, `{id}`, `{playlist_index}` vb.), Windows ayrılmış ad/karakter temizliği, isteğe bağlı emoji temizliği (`stripEmoji`) ve 240 karakter toplam yol sınırı tek yerde uygulanır; `ytdlp_engine.py` bu modülü kullanır.
 - **Kural motoru (`rules.py`):** `settings.rules` iş başlamadan önce sıralı değerlendirilir; ilk eşleşen kural klasör, şablon, hazır ayar, son işlem ve etiket uygular (`appliedRule`). Kullanıcı regex'leri 200 karakter ve iç içe niceleyici (ReDoS) korumasıyla sınırlandırılır.
 - **Geri alınabilir toplu düzenleme:** `POST /api/library/reorganize` yalnızca indirme kökü içindeki dosyaları taşır, tüm taşımaları `reorganize_log` tablosuna kaydeder ve `/undo` ile eksiksiz geri alır.
+
+## ADR-024: URL Normalizasyonu, Toplu İçe/Dışa Aktarma ve Üst/Alt Liste İşleri (F15)
+- **Normalizasyon (`url_utils.py`):** `youtu.be/<id>` ve `youtube.com/shorts/<id>` bağlantıları `youtube.com/watch?v=<id>` olarak eşitlenir; `m.`/`www.` ve izleme parametreleri (`si`, `utm_*`, `igsh`, `feature` vb.) atılır.
+- **Yinelenen denetimi:** Aktif kuyrukta normalize URL eşleşmesi `409 duplicate_active`, arşivde `platform+media_id` eşleşmesi `200 alreadyDownloaded` döner (`force: true` ile geçersiz kılınabilir). Tüm motorlar tamamlanan işlerde `download_archive` tablosunu besler.
+- **Toplu içe aktarma:** `.txt`/`--batch-file`, `.csv` (`url,mode,quality,folder`) ve tarayıcı yer imi `.html` dosyaları `?dryRun=true` önizlemesi ve SSRF doğrulamasıyla desteklenir.
+- **Liste üst/alt işleri:** `playlistAsChildJobs` açıkken liste öğeleri üst iş (`parent_id`) + bireysel alt işler olarak yürütülür ve WS `job.children` olayıyla toplam ilerleme yayınlanır.

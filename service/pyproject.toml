@@ -20,6 +20,7 @@ dependencies = [
     "mutagen>=1.47",
     "pillow>=10.0",
     "pystray>=0.19.5",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

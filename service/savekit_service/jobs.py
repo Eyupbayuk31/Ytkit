@@ -30,7 +30,9 @@ from .naming import render_template_path, resolve_conflict
 from .notifications import DownloadNotifier
 from .rules import RuleEvaluationContext, evaluate_rules
 from .scheduler import SchedulePolicy, parse_iso_datetime
+from .security import validate_public_url
 from .trash import send_to_trash
+from .url_utils import extract_media_key, normalize_url
 from .ws import ConnectionManager
 
 logger = logging.getLogger("savekit.jobs")
@@ -612,7 +614,19 @@ class JobManager:
                 retryAt=None,
                 **_final_size_fields(result),
             )
+            # Record in download_archive for cross-engine duplicate detection (F15.4)
+            media_id = result.get("id")
+            if not media_id:
+                key = extract_media_key(entry.url)
+                if key:
+                    media_id = key[1]
+            if media_id and updated:
+                self.db.record_archive(
+                    updated["platform"], str(media_id), entry.url, str(result.get("outputPath") or "")
+                )
             self.ws.broadcast_threadsafe({"type": "job.completed", "jobId": job_id, "job": updated})
+            if updated and updated.get("parentId"):
+                self._sync_parent_job(updated["parentId"])
             if updated and result.get("outputPath") and self.notifier:
                 self.notifier.completed(updated)
             logger.info("Job %s completed via %s -> %s", job_id, result.get("engine"), result.get("outputPath"))
@@ -754,6 +768,9 @@ class JobManager:
                     final = self.db.get_job(job_id)
                     if final and final.get("status") == "failed":
                         self.notifier.failed(final)
+                final_check = self.db.get_job(job_id)
+                if final_check and final_check.get("parentId") and final_check.get("status") in ("failed", "cancelled"):
+                    self._sync_parent_job(final_check["parentId"])
             self._dispatch()
 
     def _requeue_for_restart(self, entry: _QueueEntry) -> bool:
@@ -1277,3 +1294,178 @@ class JobManager:
 
         self.db.mark_reorganize_undone(op_id)
         return {"ok": True, "opId": op_id, "restored": restored}
+
+    # ── F15: Duplicate detection, batch enqueue & parent/child playlists ───
+
+    def check_duplicate(self, url: str) -> dict[str, Any] | None:
+        """Check active queue (by normalized URL) and download archive (by platform+media_id)."""
+        norm = normalize_url(url)
+        if not norm:
+            return None
+        for active in self.db.list_jobs(status="active", limit=500):
+            if normalize_url(active["url"]) == norm:
+                return {"reason": "duplicate_active", "job": active, "filePath": active.get("outputPath")}
+
+        key = extract_media_key(url)
+        if key:
+            plat, media_id = key
+            arch = self.db.find_archive_entry(plat, media_id)
+            if arch:
+                comp = self.db.find_completed_job_by_media(plat, media_id)
+                return {
+                    "reason": "in_archive",
+                    "job": comp,
+                    "filePath": arch.get("filePath") or (comp.get("outputPath") if comp else None),
+                    "mediaId": media_id,
+                    "platform": plat,
+                }
+            comp = self.db.find_completed_job_by_media(plat, media_id)
+            if comp:
+                return {
+                    "reason": "in_archive",
+                    "job": comp,
+                    "filePath": comp.get("outputPath"),
+                    "mediaId": media_id,
+                    "platform": plat,
+                }
+        return None
+
+    def enqueue_batch(
+        self,
+        entries: list[dict[str, Any]],
+        *,
+        base_options: DownloadOptions | None = None,
+        preset: str | None = None,
+        dedupe: bool = True,
+        force: bool = False,
+        source: str = "api",
+    ) -> dict[str, Any]:
+        settings = self.db.get_settings()
+        created: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        seen_in_batch: set[str] = set()
+
+        for item in entries:
+            raw_url = str(item.get("url") or "").strip()
+            if not raw_url:
+                continue
+            try:
+                clean_url = validate_public_url(raw_url)
+            except ValueError as exc:
+                msg = str(exc)
+                reason = "blocked_ssrf" if ("SSRF" in msg or "yerel" in msg.lower() or "özel" in msg.lower()) else "invalid"
+                skipped.append({"url": raw_url, "reason": reason, "detail": msg})
+                continue
+
+            norm = normalize_url(clean_url)
+            if dedupe and not force:
+                if norm in seen_in_batch:
+                    skipped.append({"url": clean_url, "reason": "duplicate_active", "detail": "Toplu listede yinelenen bağlantı."})
+                    continue
+                dup = self.check_duplicate(clean_url)
+                if dup:
+                    skipped.append(
+                        {
+                            "url": clean_url,
+                            "reason": dup["reason"],
+                            "detail": "Aktif kuyrukta zaten var." if dup["reason"] == "duplicate_active" else "Daha önce indirildi (arşivde).",
+                            "existingJobId": dup["job"]["id"] if dup.get("job") else None,
+                            "filePath": dup.get("filePath"),
+                        }
+                    )
+                    continue
+
+            seen_in_batch.add(norm)
+            platform = detect_platform(clean_url)
+            effective_preset = preset or (platform if platform in settings.presets else None)
+            opts_dict = (base_options.model_dump() if base_options else DownloadOptions().model_dump())
+            if item.get("mode"):
+                opts_dict["mode"] = item["mode"]
+            if item.get("quality"):
+                opts_dict["quality"] = item["quality"]
+            if item.get("folder"):
+                opts_dict["targetFolder"] = item["folder"]
+            req = DownloadRequest(
+                url=clean_url,
+                preset=effective_preset if not (item.get("mode") or item.get("quality")) else None,
+                options=DownloadOptions.model_validate(opts_dict),
+                title=item.get("title"),
+                source=source if source in ("panel", "extension", "clipboard", "subscription", "cli", "import", "api") else "api",  # type: ignore[arg-type]
+            )
+            created.append(self.enqueue(req))
+
+        return {
+            "created": created,
+            "skipped": skipped,
+            "summary": {"total": len(entries), "created": len(created), "skipped": len(skipped)},
+        }
+
+    def enqueue_parent_with_children(self, request: DownloadRequest) -> dict[str, Any]:
+        """Create a parent container job plus individual child jobs for playlist items (F15.3)."""
+        platform = detect_platform(request.url)
+        options = self._merge_preset(platform, request)
+        parent_id = f"job_{uuid.uuid4().hex[:12]}"
+        parent = self.db.create_job(
+            job_id=parent_id,
+            url=request.url,
+            platform=platform,
+            title=request.title or request.url,
+            options=options.model_dump(),
+            priority=request.priority,
+            source=request.source,
+            subscription_id=request.subscriptionId,
+            tags=request.tags,
+            status="downloading",
+            stage="playlist_children",
+        )
+        self.ws.broadcast_threadsafe({"type": "job.created", "job": parent})
+
+        children: list[dict[str, Any]] = []
+        for idx, item in enumerate(request.childItems or [], start=1):
+            c_url = str(item.get("url") or "").strip()
+            if not c_url:
+                continue
+            try:
+                clean_c_url = validate_public_url(c_url)
+            except ValueError:
+                continue
+            child_req = DownloadRequest(
+                url=clean_c_url,
+                options=options,
+                cookiesRef=request.cookiesRef,
+                title=item.get("title") or f"{parent['title']} #{idx}",
+                source=request.source,
+                priority=request.priority,
+                parentId=parent_id,
+                tags=request.tags,
+            )
+            children.append(self.enqueue(child_req))
+
+        self._sync_parent_job(parent_id)
+        return {"job": self.db.get_job(parent_id) or parent, "children": children}
+
+    def _sync_parent_job(self, parent_id: str) -> None:
+        children = self.db.list_child_jobs(parent_id)
+        if not children:
+            return
+        total = len(children)
+        done = sum(1 for c in children if c["status"] == "completed")
+        failed = sum(1 for c in children if c["status"] in ("failed", "cancelled"))
+        progress = round(((done + failed) / total) * 100.0, 1)
+
+        if done + failed >= total:
+            status_val = "completed" if done > 0 else "failed"
+            stage_val = "completed" if status_val == "completed" else "failed"
+            self.db.update_job(
+                parent_id,
+                status=status_val,
+                stage=stage_val,
+                progress=100.0 if status_val == "completed" else progress,
+                completedAt=utc_now_iso() if status_val == "completed" else None,
+            )
+        else:
+            self.db.update_job(parent_id, status="downloading", stage="playlist_children", progress=progress)
+
+        self.ws.broadcast_threadsafe(
+            {"type": "job.children", "parentId": parent_id, "total": total, "done": done, "failed": failed}
+        )

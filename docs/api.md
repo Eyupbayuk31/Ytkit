@@ -68,6 +68,9 @@ URL için medya metadata'sını motor yönlendirici üzerinden çıkarır.
 
 **Hata (`requiresAuth: true`):** `authReason: "login_required" | "age_restricted" | "forbidden"`, `domain: "instagram.com"`.
 
+### `POST /api/info/items`
+Büyük oynatma listesi/kanal/profilleri sayfalı (`offset`, `limit`) ve servis tarafı filtrelerle (`minDuration`, `maxDuration`, `dateAfter`, `dateBefore`, `titleIncludes`, `titleExcludes`, `excludeShorts`, `excludeLive`, `onlyNotInArchive`) çeker.
+
 ---
 
 ## 3. Çerez Köprüsü & Site İzinleri
@@ -94,7 +97,16 @@ Tüm site çerez izinlerini ve bellekteki geçici çerezleri temizler.
 ### `POST /api/download`
 Yeni bir indirme işini kuyruğa ekler (`202 Accepted`).
 
-Ek alanlar (F13.5): `source` (`panel|extension|clipboard|subscription|cli|import|api`), `priority` (`-10..10`), `scheduledAt`, `subscriptionId`, `parentId`, `tags`.
+Ek alanlar (F13.5 / F15): `source`, `priority` (`-10..10`), `scheduledAt`, `subscriptionId`, `parentId`, `tags`, `filters`, `checkDuplicate`, `force`, `childItems`. `checkDuplicate: true` iken aktif kuyrukta yinelenen bağlantı `409`, arşivdeki bağlantı `200 { alreadyDownloaded: true }` döner.
+
+### `POST /api/download/batch`
+Birden çok bağlantıyı (veya `text` içinden ayıklanan bağlantıları) SSRF + yinelenen denetiminden geçirerek toplu kuyruğa ekler (`202 Accepted`).
+
+### `POST /api/import`
+`.txt` (yt-dlp `--batch-file` / `#` yorumlu), `.csv` (`url,mode,quality,folder`) veya tarayıcı yer imi `.html` dosyasını multipart yükler. `?dryRun=true` ile önizleme döner.
+
+### `GET /api/export/queue`
+Kuyruktaki veya geçmişteki işleri `?format=txt|csv|json&status=active|all` biçiminde dışa aktarır.
 
 ### `GET /api/jobs`
 Aktif, kuyruktaki ve geçmiş işleri listeler (`?status=active|completed|failed|all&platform=...&q=...&limit=100`).
@@ -206,7 +218,7 @@ Dönen servis loglarını (çerezler asla yazılmaz) son `limit` satır olarak d
 Sunucu aşağıdaki JSON olaylarını yayınlar:
 
 - `connected`, `pong`
-- `job.created`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`, `job.needs_auth`
+- `job.created`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`, `job.needs_auth`, `job.children`
 - `queue.state`, `queue.reordered`, `domain.cooldown`
 - `clipboard.detected` (`{ url, platform, detectedAt, action }`)
 - `pair.requests`, `onboarding.updated`

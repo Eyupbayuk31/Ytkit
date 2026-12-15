@@ -355,6 +355,65 @@ class YtDlpEngine:
             watermarkWarning=watermark_warning,
         )
 
+    def extract_items_page(
+        self,
+        url: str,
+        *,
+        offset: int = 0,
+        limit: int = 50,
+        cookiefile: Path | None = None,
+    ) -> dict[str, Any]:
+        """Paged flat extraction for large playlists/channels (F15.3)."""
+        opts = self._base_opts(cookiefile)
+        opts.update(
+            {
+                "extract_flat": "in_playlist",
+                "playliststart": offset + 1,
+                "playlistend": offset + limit,
+                "skip_download": True,
+            }
+        )
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                raw = ydl.extract_info(url, download=False)
+        except Exception as exc:
+            raise classify_ytdlp_error(str(exc), url) from exc
+
+        if not raw:
+            raise EngineError("Liste öğeleri alınamadı.")
+        platform = detect_platform(url, raw.get("extractor_key"))
+        entries = list(raw.get("entries") or [])
+        items: list[dict[str, Any]] = []
+        for idx, entry in enumerate(entries, start=offset + 1):
+            if not entry:
+                continue
+            e_url = entry.get("webpage_url") or entry.get("url") or url
+            items.append(
+                {
+                    "index": idx,
+                    "id": str(entry.get("id")) if entry.get("id") else None,
+                    "title": str(entry.get("title") or f"Öğe #{idx}"),
+                    "url": str(e_url),
+                    "mediaType": "video",
+                    "thumbnail": entry.get("thumbnail"),
+                    "duration": float(entry["duration"]) if entry.get("duration") is not None else None,
+                    "uploadDate": entry.get("upload_date"),
+                    "liveStatus": entry.get("live_status"),
+                    "isLive": bool(entry.get("is_live")),
+                }
+            )
+        total = raw.get("playlist_count")
+        return {
+            "url": url,
+            "platform": platform,
+            "title": str(raw.get("title") or url),
+            "offset": offset,
+            "limit": limit,
+            "total": int(total) if total is not None else None,
+            "hasMore": (total is not None and offset + len(items) < int(total)) or len(items) == limit,
+            "items": items,
+        }
+
     def _build_format_selector(self, options: DownloadOptions, platform: str) -> str:
         if options.formatId:
             return f"{options.formatId}+bestaudio/best/{options.formatId}"

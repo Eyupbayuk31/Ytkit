@@ -78,12 +78,28 @@ function formatUploadDate(d: string | null): string | null {
   return date.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function extractUrlsFromText(raw: string): string[] {
+  const matches = raw.match(/https?:\/\/[^\s<>"'\])]+/gi) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of matches) {
+    const clean = m.replace(/[.,;:!?)]+$/, '');
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function PasteComposer({ settings, onQueued, toast, pendingUrl, onPendingConsumed, focusSignal }, ref) {
   const reduceMotion = useReducedMotion();
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const [url, setUrl] = useState('');
+  const [batchUrls, setBatchUrls] = useState<string[]>([]);
+  const [duplicateInfo, setDuplicateInfo] = useState<{ jobId?: string | null; filePath?: string | null } | null>(null);
   const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [info, setInfo] = useState<MediaInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +124,8 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
   const reset = useCallback(() => {
     abortRef.current?.abort();
     setUrl('');
+    setBatchUrls([]);
+    setDuplicateInfo(null);
     setPhase('idle');
     setInfo(null);
     setError(null);
@@ -286,14 +304,62 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
     }
   })();
 
-  const submit = async (fallback = false) => {
-    if (!url) return;
+  const submitBatch = async () => {
+    if (batchUrls.length === 0) return;
     setSubmitting(true);
     try {
+      const res = await apiRequest<{
+        created: JobRecord[];
+        skipped: Array<{ url: string; reason: string }>;
+        summary: { created: number; skipped: number };
+      }>('/api/download/batch', {
+        method: 'POST',
+        body: JSON.stringify({ urls: batchUrls, dedupe: true, source: 'panel' }),
+      });
+      toast({
+        kind: 'ok',
+        title: `${res.summary.created} bağlantı kuyruğa eklendi`,
+        body: res.summary.skipped ? `${res.summary.skipped} atlandı (yinelenen/geçersiz).` : undefined,
+      });
+      onQueued(res.created[0] ?? null);
+      reset();
+    } catch (err) {
+      toast({ kind: 'err', title: 'Toplu indirme başlatılamadı', body: err instanceof Error ? err.message : undefined });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submit = async (fallback = false, force = false) => {
+    if (!url) return;
+    setSubmitting(true);
+    setDuplicateInfo(null);
+    try {
       const payload = fallback
-        ? { url, source: 'panel', options: { mode: 'best' } }
-        : { url, source: 'panel', title: info?.title, ...(() => { const b = buildOptions(); return { options: b.options, items: b.items }; })() };
-      const res = await apiRequest<{ job: JobRecord }>('/api/download', { method: 'POST', body: JSON.stringify(payload) });
+        ? { url, source: 'panel', checkDuplicate: !force, force, options: { mode: 'best' } }
+        : {
+            url,
+            source: 'panel',
+            checkDuplicate: !force,
+            force,
+            title: info?.title,
+            uploader: info?.uploader,
+            duration: info?.duration,
+            ...(() => {
+              const b = buildOptions();
+              return { options: b.options, items: b.items };
+            })(),
+          };
+      const res = await apiRequest<{
+        job?: JobRecord | null;
+        alreadyDownloaded?: boolean;
+        filePath?: string | null;
+      }>('/api/download', { method: 'POST', body: JSON.stringify(payload) });
+      if (res.alreadyDownloaded) {
+        setDuplicateInfo({ jobId: res.job?.id ?? null, filePath: res.filePath ?? null });
+        toast({ kind: 'info', title: 'Bu medya zaten indirildi', body: info?.title || url });
+        return;
+      }
       toast({ kind: 'ok', title: 'Kuyruğa eklendi', body: info?.title || url });
       onQueued(res.job ?? null);
       reset();
@@ -340,8 +406,21 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
           }}
           onPaste={(e) => {
             const text = e.clipboardData.getData('text');
-            if (isHttpUrl(text)) {
+            const extracted = extractUrlsFromText(text);
+            if (extracted.length > 1) {
               e.preventDefault();
+              setBatchUrls(extracted);
+              setUrl(`${extracted.length} bağlantı`);
+              setPhase('idle');
+              setInfo(null);
+              setError(null);
+            } else if (extracted.length === 1) {
+              e.preventDefault();
+              setBatchUrls([]);
+              void analyze(extracted[0]);
+            } else if (isHttpUrl(text)) {
+              e.preventDefault();
+              setBatchUrls([]);
               void analyze(text);
             }
           }}
@@ -365,6 +444,47 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
           </button>
         ) : null}
       </form>
+
+      {batchUrls.length > 1 ? (
+        <div className="composer-body">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <strong>{batchUrls.length} bağlantı bulundu</strong>
+              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                Platform hazır ayarlarıyla toplu olarak kuyruğa eklenecek; yinelenenler atlanır.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="btn btn-sm" onClick={reset}>Vazgeç</button>
+              <button type="button" className="btn btn-sm btn-primary" disabled={submitting} onClick={() => void submitBatch()}>
+                {submitting ? 'Ekleniyor…' : `Tümünü indir (${batchUrls.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {duplicateInfo ? (
+        <div className="composer-body">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <span>Bu bağlantı daha önce indirildi.</span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {duplicateInfo.jobId ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void apiRequest('/api/open-file', { method: 'POST', body: JSON.stringify({ jobId: duplicateInfo.jobId }) })}
+                >
+                  Dosyayı aç
+                </button>
+              ) : null}
+              <button type="button" className="btn btn-sm btn-primary" disabled={submitting} onClick={() => void submit(false, true)}>
+                Yine de indir
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <AnimatePresence mode="wait" initial={false}>
         {phase === 'loading' ? (

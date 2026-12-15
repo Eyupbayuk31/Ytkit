@@ -98,6 +98,26 @@ class InfoRequest(BaseModel):
     hint: str | None = None
 
 
+class ItemFilters(BaseModel):
+    minDuration: float | None = Field(default=None, ge=0.0)
+    maxDuration: float | None = Field(default=None, ge=0.0)
+    dateAfter: str | None = None
+    dateBefore: str | None = None
+    titleIncludes: str | None = None
+    titleExcludes: str | None = None
+    excludeShorts: bool = False
+    excludeLive: bool = False
+    onlyNotInArchive: bool = False
+
+
+class InfoItemsRequest(BaseModel):
+    url: str
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)
+    cookiesRef: str | None = None
+    filters: ItemFilters | None = None
+
+
 class DownloadOptions(BaseModel):
     mode: Literal["video", "audio", "image", "thumbnail", "subtitle", "clip", "best"] = "video"
     quality: str = "best"
@@ -147,6 +167,20 @@ class DownloadRequest(BaseModel):
     subscriptionId: str | None = None
     parentId: str | None = None
     tags: list[str] = Field(default_factory=list)
+    filters: ItemFilters | None = None
+    force: bool = False
+    checkDuplicate: bool = False
+    childItems: list[dict[str, Any]] | None = None
+
+
+class BatchDownloadRequest(BaseModel):
+    urls: list[str] = Field(default_factory=list)
+    text: str | None = None
+    options: DownloadOptions | None = None
+    preset: str | None = None
+    dedupe: bool = True
+    force: bool = False
+    source: JobSource = "api"
 
 
 class CookieItem(BaseModel):

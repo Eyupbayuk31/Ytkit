@@ -112,6 +112,17 @@ class EngineRouter:
         summary = "; ".join(f"{a.engine}: {a.error}" for a in attempts)
         raise EngineError(f"Hiçbir motor bu URL'den medya çıkaramadı ({summary})")
 
+    def extract_items_page(
+        self,
+        url: str,
+        *,
+        offset: int = 0,
+        limit: int = 50,
+        cookiefile: Path | None = None,
+    ) -> dict[str, Any]:
+        self._refresh_ffmpeg()
+        return self.ytdlp.extract_items_page(url, offset=offset, limit=limit, cookiefile=cookiefile)
+
     def download(
         self,
         *,

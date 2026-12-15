@@ -170,6 +170,7 @@ class UserSettings(BaseModel):
     notifications: str = Field(default="completed", pattern="^(all|completed|off)$")
     hoverButtonDisabledDomains: list[str] = Field(default_factory=list)
     useArchive: bool = True
+    playlistAsChildJobs: bool = True
     profileRateLimitDelaySec: float = Field(default=1.5, ge=0.0, le=30.0)
     resumeInterruptedOnStart: bool = True
     retry: RetrySettings = Field(default_factory=RetrySettings)

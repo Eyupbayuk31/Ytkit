@@ -509,6 +509,48 @@ class Database:
                 (platform, media_id, url, file_path, utc_now_iso()),
             )
 
+    def find_archive_entry(self, platform: str, media_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM download_archive WHERE platform = ? AND media_id = ?",
+                (platform, media_id),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "platform": row["platform"],
+            "mediaId": row["media_id"],
+            "url": row["url"],
+            "filePath": row["file_path"],
+            "downloadedAt": row["downloaded_at"],
+        }
+
+    def list_archived_media_ids(self, platform: str | None = None) -> set[str]:
+        with self._lock, self._connect() as conn:
+            if platform:
+                rows = conn.execute(
+                    "SELECT media_id FROM download_archive WHERE platform = ?", (platform,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT media_id FROM download_archive").fetchall()
+        return {str(r["media_id"]) for r in rows if r["media_id"]}
+
+    def find_completed_job_by_media(self, platform: str, media_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE platform = ? AND media_id = ? AND status = 'completed' ORDER BY completed_at DESC LIMIT 1",
+                (platform, media_id),
+            ).fetchone()
+        return self._row_to_job(row) if row else None
+
+    def list_child_jobs(self, parent_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE parent_id = ? ORDER BY queue_order ASC, created_at ASC",
+                (parent_id,),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
     def save_reorganize_op(self, op_id: str, entries: list[dict[str, Any]]) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(

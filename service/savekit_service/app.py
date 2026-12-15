@@ -10,9 +10,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
@@ -35,12 +35,26 @@ from .logging_setup import setup_logging
 from . import onboarding as onboarding_mod
 from .onboarding import OnboardingState
 from .notifications import DownloadNotifier, ensure_icon, register_app_identity
-from .models import CookieUploadRequest, DownloadRequest, InfoRequest, OpenFolderRequest
+from .models import (
+    BatchDownloadRequest,
+    CookieUploadRequest,
+    DownloadRequest,
+    InfoItemsRequest,
+    InfoRequest,
+    OpenFolderRequest,
+)
 from .naming import SAMPLE_METADATA, render_template_path
 from .platform_health import PlatformHealthMonitor
 from .scheduler import QueueScheduler
 from .security import ALLOWED_ORIGIN_RE, PairingManager, PairRequests, require_token, validate_public_url
 from .updater import EngineUpdater
+from .url_utils import (
+    extract_urls_from_text,
+    filter_media_items,
+    format_queue_export,
+    normalize_url,
+    parse_import_content,
+)
 from .ws import ConnectionManager
 
 logger = logging.getLogger("savekit.app")
@@ -363,6 +377,45 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
+    @app.post("/api/info/items")
+    async def post_info_items(
+        body: InfoItemsRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            clean_url = validate_public_url(body.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        def _extract_page() -> dict[str, Any]:
+            with cookies.checkout_file(body.cookiesRef, consume=False) as cookiefile:
+                page = router.extract_items_page(
+                    clean_url, offset=body.offset, limit=body.limit, cookiefile=cookiefile
+                )
+            if body.filters is not None:
+                archived = db.list_archived_media_ids(page.get("platform")) if body.filters.onlyNotInArchive else None
+                page["items"] = filter_media_items(
+                    page.get("items") or [],
+                    min_duration=body.filters.minDuration,
+                    max_duration=body.filters.maxDuration,
+                    date_after=body.filters.dateAfter,
+                    date_before=body.filters.dateBefore,
+                    title_includes=body.filters.titleIncludes,
+                    title_excludes=body.filters.titleExcludes,
+                    exclude_shorts=body.filters.excludeShorts,
+                    exclude_live=body.filters.excludeLive,
+                    archived_ids=archived,
+                    only_not_in_archive=body.filters.onlyNotInArchive,
+                )
+            return page
+
+        try:
+            return await asyncio.to_thread(_extract_page)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
     @app.post("/api/cookies")
     async def post_cookies(
         body: CookieUploadRequest,
@@ -404,14 +457,114 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     async def post_download(
         body: DownloadRequest,
         _: str = Depends(require_token),
-    ) -> dict[str, Any]:
+    ):
         try:
             body.url = validate_public_url(body.url)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+        if body.checkDuplicate and not body.force:
+            dup = jobs.check_duplicate(body.url)
+            if dup:
+                if dup["reason"] == "duplicate_active":
+                    return JSONResponse(
+                        status_code=status.HTTP_409_CONFLICT,
+                        content={
+                            "detail": "Bu bağlantı zaten aktif kuyrukta.",
+                            "reason": "duplicate_active",
+                            "job": dup["job"],
+                        },
+                    )
+                return JSONResponse(
+                    status_code=status.HTTP_200_OK,
+                    content={
+                        "alreadyDownloaded": True,
+                        "reason": "in_archive",
+                        "job": dup["job"],
+                        "filePath": dup.get("filePath"),
+                    },
+                )
+
+        if body.childItems and db.get_settings().playlistAsChildJobs:
+            return jobs.enqueue_parent_with_children(body)
+
         job = jobs.enqueue(body)
         return {"job": job}
+
+    @app.post("/api/download/batch", status_code=status.HTTP_202_ACCEPTED)
+    async def post_download_batch(
+        body: BatchDownloadRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        raw_urls = list(body.urls)
+        if body.text:
+            raw_urls.extend(extract_urls_from_text(body.text))
+        entries = [{"url": u} for u in raw_urls]
+        return jobs.enqueue_batch(
+            entries,
+            base_options=body.options,
+            preset=body.preset,
+            dedupe=body.dedupe,
+            force=body.force,
+            source=body.source,
+        )
+
+    @app.post("/api/import")
+    async def post_import(
+        file: UploadFile = File(...),
+        dry_run: bool = Query(default=False, alias="dryRun"),
+        dedupe: bool = Query(default=True),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        raw_bytes = await file.read()
+        if len(raw_bytes) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="İçe aktarma dosyası en fazla 10 MB olabilir.")
+        content = raw_bytes.decode("utf-8", errors="replace")
+        entries = parse_import_content(file.filename or "import.txt", content)
+
+        if dry_run:
+            valid = 0
+            duplicates = 0
+            invalid = 0
+            preview_items: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for item in entries:
+                u = str(item.get("url") or "").strip()
+                try:
+                    clean = validate_public_url(u)
+                except ValueError as exc:
+                    invalid += 1
+                    preview_items.append({**item, "status": "invalid", "detail": str(exc)})
+                    continue
+                norm = normalize_url(clean)
+                if dedupe and (norm in seen or jobs.check_duplicate(clean) is not None):
+                    duplicates += 1
+                    preview_items.append({**item, "url": clean, "status": "duplicate"})
+                    continue
+                seen.add(norm)
+                valid += 1
+                preview_items.append({**item, "url": clean, "status": "valid"})
+            return {
+                "dryRun": True,
+                "total": len(entries),
+                "valid": valid,
+                "duplicates": duplicates,
+                "invalid": invalid,
+                "items": preview_items[:500],
+            }
+
+        res = jobs.enqueue_batch(entries, dedupe=dedupe, source="import")
+        return {"dryRun": False, **res}
+
+    @app.get("/api/export/queue")
+    async def get_export_queue(
+        fmt: str = Query(default="txt", alias="format", pattern="^(txt|csv|json)$"),
+        status_filter: str = Query(default="active", alias="status"),
+        _: str = Depends(require_token),
+    ):
+        items = db.list_jobs(status=status_filter, limit=500)
+        body_text, media_type = format_queue_export(items, fmt)
+        return PlainTextResponse(content=body_text, media_type=media_type)
 
     @app.get("/api/jobs")
     async def get_jobs(
