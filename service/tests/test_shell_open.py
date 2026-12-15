@@ -38,7 +38,6 @@ def env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(shell_open, "reveal", lambda p: calls.append(("reveal", p)))
     monkeypatch.setattr(shell_open, "open_default", lambda p: calls.append(("open", p)))
     with TestClient(app) as c:
-        db = app.state.db if hasattr(app.state, "db") else None
         yield c, cfg, dl, calls, app
 
 

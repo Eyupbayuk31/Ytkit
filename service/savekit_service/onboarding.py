@@ -63,7 +63,7 @@ def _app_paths_lookup(exe_name: str) -> Path | None:
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
             with winreg.OpenKey(hive, key_path) as key:
-                value, _ = winreg.QueryValueEx(key, None)
+                value, _ = winreg.QueryValueEx(key, "")
                 candidate = Path(str(value).strip('"'))
                 if candidate.exists():
                     return candidate

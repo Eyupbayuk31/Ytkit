@@ -179,9 +179,8 @@ class GalleryDlEngine:
             return path
         target_path = path.with_suffix(new_ext)
         with Image.open(path) as im:
-            if target_fmt == "jpg" and im.mode in ("RGBA", "P"):
-                im = im.convert("RGB")
-            im.save(target_path, format=pil_map[target_fmt], quality=95)
+            out_im = im.convert("RGB") if (target_fmt == "jpg" and im.mode in ("RGBA", "P")) else im
+            out_im.save(target_path, format=pil_map[target_fmt], quality=95)
         try:
             path.unlink()
         except OSError:

@@ -74,7 +74,7 @@ def validate_public_url(url: str, *, resolve_dns: bool = True) -> str:
                 for info in infos:
                     sockaddr = info[4]
                     if sockaddr:
-                        _check_ip(sockaddr[0])
+                        _check_ip(str(sockaddr[0]))
             except socket.gaierror:
                 # Allow offline unit tests / unresolvable domains to fail cleanly in engine layer
                 pass

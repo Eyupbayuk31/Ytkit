@@ -172,9 +172,8 @@ class DirectDownloadEngine:
             if target_ext and final_path.suffix.lower() != target_ext:
                 converted = final_path.with_suffix(target_ext)
                 with Image.open(final_path) as im:
-                    if options.imageFormat == "jpg" and im.mode in ("RGBA", "P"):
-                        im = im.convert("RGB")
-                    im.save(converted, format=pil_map[options.imageFormat], quality=95)
+                    out_im = im.convert("RGB") if (options.imageFormat == "jpg" and im.mode in ("RGBA", "P")) else im
+                    out_im.save(converted, format=pil_map[options.imageFormat], quality=95)
                 final_path.unlink(missing_ok=True)
                 final_path = converted
 
