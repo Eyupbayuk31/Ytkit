@@ -6,7 +6,7 @@ import json
 import logging
 import subprocess
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlparse
 
@@ -45,11 +45,19 @@ def send_local_webhook(url: str, event: str, payload: dict[str, Any], *, opener:
         return False
 
 
+def validate_hook_program(program: str) -> str:
+    prog = program.strip()
+    path = PureWindowsPath(prog)
+    blocked = {"cmd", "powershell", "powershell_ise", "pwsh", "wscript", "cscript", "mshta"}
+    if (not path.is_absolute() or path.suffix.lower() != ".exe" or '"' in prog
+            or path.stem.casefold().rstrip(" .") in blocked):
+        raise ValueError("Kanca için tam bir .exe yolu seçin. Komut yorumlayıcıları kullanılamaz.")
+    return prog
+
+
 def build_hook_argv(program: str, args_template: list[str], job: dict[str, Any]) -> list[str]:
     """Substitute placeholders per argv token without ever invoking a shell."""
-    prog = (program or "").strip()
-    if not prog:
-        raise ValueError("Program yolu boş olamaz.")
+    prog = validate_hook_program(program)
     replacements = {
         "{path}": str(job.get("outputPath") or ""),
         "{title}": str(job.get("title") or ""),
@@ -67,12 +75,15 @@ def build_hook_argv(program: str, args_template: list[str], job: dict[str, Any])
 
 
 def run_program_hook(program: str, args_template: list[str], job: dict[str, Any], *, timeout: int = 60) -> tuple[bool, str]:
-    argv = build_hook_argv(program, args_template, job)
+    try:
+        argv = build_hook_argv(program, args_template, job)
+    except ValueError as exc:
+        return False, str(exc)
     prog_path = Path(argv[0])
     if not prog_path.exists():
         return False, f"Program bulunamadı: {prog_path}"
     try:
-        proc = subprocess.run(argv, shell=False, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(argv, shell=False, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
         out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[:500]
         if proc.returncode != 0:
             logger.warning("Program hook exited with %s: %s", proc.returncode, out)

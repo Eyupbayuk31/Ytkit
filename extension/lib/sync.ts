@@ -95,10 +95,36 @@ export function classifyDownloadResponse(status: number, body: Record<string, un
   };
 }
 
+export async function verifyService(base: string, token: string, fetchImpl = fetch): Promise<boolean> {
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(base) || !token) return false;
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+  const response = await fetchImpl(base + '/api/extension/proof?nonce=' + nonce, {
+    cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(2500),
+  });
+  if (!response.ok) return false;
+  const { proof } = await response.json();
+  if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return false;
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const signature = Uint8Array.from(proof.match(/../g)!, hex => parseInt(hex, 16));
+  return crypto.subtle.verify('HMAC', key, signature, encoder.encode('savekit:' + new URL(base).port + ':' + nonce));
+}
+
+export function needsReload(current: string, expected: unknown): expected is string {
+  if (typeof expected !== 'string' || ![current, expected].every(v => /^\d{1,5}(\.\d{1,5}){0,3}$/.test(v))) return false;
+  const a = current.split('.').map(Number), b = expected.split('.').map(Number);
+  for (let i = 0; i < 4; i++) {
+    const delta = (b[i] ?? 0) - (a[i] ?? 0);
+    if (delta) return delta > 0;
+  }
+  return false;
+}
+
 /** F29.6: Scan loopback ports 48721..48725 for a live SaveKit service (`service === 'savekit'`). */
 export async function discoverServiceBaseUrl(
   preferredUrl: string,
   fetchImpl: typeof fetch = fetch,
+  token = '',
 ): Promise<string | null> {
   const candidates: string[] = [];
   if (preferredUrl) candidates.push(preferredUrl.replace(/\/$/, ''));
@@ -108,6 +134,10 @@ export async function discoverServiceBaseUrl(
   }
   for (const base of candidates) {
     try {
+      if (token) {
+        if (await verifyService(base, token, fetchImpl)) return base;
+        continue;
+      }
       const resp = await fetchImpl(`${base}/api/health`, { cache: 'no-store' });
       if (!resp.ok) continue;
       const data = (await resp.json()) as { service?: string };

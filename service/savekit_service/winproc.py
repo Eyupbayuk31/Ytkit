@@ -54,3 +54,37 @@ def restore_child_consoles() -> None:
     original = getattr(subprocess.Popen.__init__, "_savekit_original", None)
     if original is not None:
         subprocess.Popen.__init__ = original  # type: ignore[method-assign]
+
+
+def worker_job(proc: subprocess.Popen[str]) -> int | None:
+    """Attach before sending stdin so every child belongs to this Windows job."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes.wintypes import HANDLE
+
+    kernel = ctypes.windll.kernel32
+    kernel.CreateJobObjectW.restype = HANDLE
+    handle = kernel.CreateJobObjectW(None, None)
+    if not handle:
+        return None
+    if not kernel.AssignProcessToJobObject(HANDLE(handle), HANDLE(int(proc._handle))):  # type: ignore[attr-defined]
+        kernel.CloseHandle(HANDLE(handle))
+        return None
+    return int(handle)
+
+
+def terminate_worker_job(handle: int) -> bool:
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    return bool(ctypes.windll.kernel32.TerminateJobObject(ctypes.c_void_p(handle), 1))
+
+
+def close_worker_job(handle: int) -> None:
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))

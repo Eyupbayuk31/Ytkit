@@ -24,14 +24,18 @@ python scripts/bump_version.py --check
 - Windows kurulum dosyası: `installer\output\SaveKit-Setup-<sürüm>.exe`
 - İlk çalıştırma rehberi: `installer\first_run.html`
 
-Doğrulama (dondurulmuş çalıştırılabilir):
+İmzalı dağıtım için `SAVEKIT_SIGNING_THUMBPRINT` ortam değişkenine `Cert:\CurrentUser\My` deposundaki kod imzalama sertifikasının parmak izini verin. Derleme betiği hem servisi hem kurulum dosyasını imzalar. İmzalı kurulumlar yalnızca aynı geçerli sertifikayla imzalanmış güncellemeleri kabul eder. İlk imzalı sürüme geçiş ve sertifika değişimi elle kurulum gerektirir. İmzasız iki sürüm arasında yalnızca SHA-256 kontrolü yapılır.
+
+Dondurulmuş sürümün tanılama çıktısını almak için
 ```powershell
-.\installer\dist\SaveKitService\SaveKitService.exe --self-test
+$env:SAVEKIT_SELF_TEST_OUTPUT = Join-Path $env:TEMP 'savekit-selftest.json'
+Start-Process -FilePath .\installer\dist\SaveKitService\SaveKitService.exe -ArgumentList '--self-test' -Wait -WindowStyle Hidden
+Get-Content -Raw $env:SAVEKIT_SELF_TEST_OUTPUT
 ```
 
 ## 2. Kurulum ve Otomatik Başlatma
 
-- Kurulum kullanıcı düzeyindedir (`%LOCALAPPDATA%\Programs\SaveKit`, yönetici yetkisi gerekmez).
+- Kurulum kullanıcı düzeyindedir (`%LOCALAPPDATA%\SaveKit\app`, yönetici yetkisi gerekmez).
 - Kurulum sırasında:
   - **Windows oturumunda otomatik başlat** seçiliyse servis açılışta `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SaveKit` anahtarını `--tray --background --startup-delay 20` ile senkronlar (pilde de çalışır, zaman aşımıyla kesilmez).
   - Seçilmezse `install_prefs.json` ile `autoStart: false` kaydedilir ve ilk açılışta kayıt temizlenir.

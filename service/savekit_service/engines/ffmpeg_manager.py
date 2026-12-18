@@ -10,6 +10,10 @@ import zipfile
 from pathlib import Path
 
 import httpx
+from savekit_worker.filters import (
+    build_audio_postprocess_args as build_audio_postprocess_args,
+    build_square_thumbnail_args as build_square_thumbnail_args,
+)
 
 logger = logging.getLogger("savekit.ffmpeg")
 
@@ -17,23 +21,6 @@ FFMPEG_RELEASE_URLS = [
     "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
 ]
-
-
-def build_audio_postprocess_args(*, normalize: bool = False, trim_silence: bool = False) -> list[str]:
-    """Return safe, whitelisted FFmpeg audio filter arguments (F32.5)."""
-    filters: list[str] = []
-    if trim_silence:
-        filters.append("silenceremove=start_periods=1:start_silence=0.5:start_threshold=-40dB")
-    if normalize:
-        filters.append("loudnorm")
-    if not filters:
-        return []
-    return ["-af", ",".join(filters)]
-
-
-def build_square_thumbnail_args() -> list[str]:
-    """Return safe FFmpeg center-crop arguments to turn cover art into a 1:1 square (F32.5)."""
-    return ["-vf", "crop='min(iw,ih)':'min(iw,ih)'"]
 
 
 class FFmpegManager:
@@ -91,7 +78,7 @@ class FFmpegManager:
             proc = subprocess.run(
                 [str(fp), "-version"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 timeout=10,
                 check=False,
             )
@@ -147,7 +134,7 @@ class FFmpegManager:
             probe = subprocess.run(
                 [str(extracted_bins["ffmpeg.exe"]), "-version"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 timeout=15,
                 check=False,
             )
@@ -195,7 +182,7 @@ class FFmpegManager:
                 "-c:a", "aac",
                 str(output_path),
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
+            proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=300, check=False)
             if proc.returncode != 0:
                 raise RuntimeError(f"FFmpeg slayt birleştirme hatası: {proc.stderr[-300:]}")
         return output_path
@@ -206,7 +193,7 @@ class FFmpegManager:
             raise RuntimeError("GIF dönüştürme için FFmpeg bulunamadı.")
         vf = f"fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
         cmd = [str(ffmpeg), "-y", "-i", str(input_video), "-vf", vf, "-loop", "0", str(output_gif)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=180, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg GIF dönüştürme hatası: {proc.stderr[-300:]}")
         return output_gif
@@ -217,7 +204,7 @@ class FFmpegManager:
         if not ffmpeg:
             raise RuntimeError("Kapak kırpmak için FFmpeg bulunamadı.")
         cmd = [str(ffmpeg), "-y", "-i", str(input_image), *build_square_thumbnail_args(), str(output_image)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg kapak kırpma hatası: {proc.stderr[-300:]}")
         return output_image

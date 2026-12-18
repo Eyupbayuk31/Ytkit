@@ -130,7 +130,16 @@ async function init() {
             )
             .join('') || `<li class="hint">Henüz indirme yok.</li>`;
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('kimliği doğrulanamadı')) {
+        statusLine.textContent = err.message;
+        statusLine.className = 'status err';
+        pairBox.classList.remove('hidden');
+        pairTitle.textContent = 'Eşleştirmeyi yenile';
+        pairSub.textContent = 'SaveKit açıksa tekrar iste ve panelden onayla.';
+        pairRetry.classList.remove('hidden');
+        return;
+      }
       statusLine.textContent = 'SaveKit çalışmıyor · masaüstündeki SaveKit kısayoluyla başlat';
       statusLine.className = 'status err';
       window.clearTimeout(pairPoll);

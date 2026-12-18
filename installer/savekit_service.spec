@@ -14,10 +14,10 @@ if DASHBOARD_DIST.exists():
 if FIRST_RUN_HTML.exists():
     datas.append((str(FIRST_RUN_HTML), "installer"))
 if WORKER_DIR.exists():
-    datas.append((str(WORKER_DIR), "savekit_worker"))
+    datas.append((str(WORKER_DIR / "*.py"), "worker-src/savekit_worker"))
 
 a = Analysis(
-    [str(SERVICE_DIR / "savekit_service" / "main.py")],
+    [str(SERVICE_DIR / "savekit_launcher.pyw")],
     pathex=[str(SERVICE_DIR)],
     binaries=[],
     datas=datas,

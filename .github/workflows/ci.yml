@@ -67,7 +67,15 @@ jobs:
         run: |
           pip install pyinstaller
           pyinstaller --noconfirm --clean --distpath installer/dist --workpath installer/build installer/savekit_service.spec
-          $out = & installer/dist/SaveKitService/SaveKitService.exe --self-test | ConvertFrom-Json
+          $env:SAVEKIT_SELF_TEST_OUTPUT = Join-Path $env:RUNNER_TEMP selftest.json
+          Start-Process -FilePath "installer/dist/SaveKitService/SaveKitService.exe" -ArgumentList "--self-test" -Wait -WindowStyle Hidden
+          $out = Get-Content -Raw $env:SAVEKIT_SELF_TEST_OUTPUT | ConvertFrom-Json
+          python -m venv "$env:RUNNER_TEMP\worker"
+          $env:SAVEKIT_SMOKE_PYTHON = "$env:RUNNER_TEMP\worker\Scripts\python.exe"
+          & $env:SAVEKIT_SMOKE_PYTHON -m pip install yt-dlp
+          $env:SAVEKIT_SMOKE_ROOT = (Resolve-Path installer/dist/SaveKitService/_internal).Path
+          python -m pytest service/tests/test_f28_worker_and_runtime.py -k isolated_extract
+          if ($LASTEXITCODE) { throw "Frozen worker extract failed" }
           if (-not $out.ok -or -not $out.frozen) { throw "self-test failed" }
           $proc = Start-Process -FilePath "installer/dist/SaveKitService/SaveKitService.exe" -ArgumentList "--no-lock","--port","48799" -PassThru
           try {
@@ -151,5 +159,5 @@ jobs:
       - name: Run Playwright offline smoke test
         working-directory: dashboard
         run: |
-          npx --yes @playwright/test install chromium
-          npx --yes @playwright/test test --config=playwright.config.ts
+          npx --no-install playwright install chromium
+          npx --no-install playwright test --config=playwright.config.ts

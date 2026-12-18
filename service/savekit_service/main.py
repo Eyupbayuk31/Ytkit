@@ -15,7 +15,6 @@ import uvicorn
 
 from . import __version__
 from .app import _find_dashboard_dist, _find_onboarding_html, create_app, detect_engines
-from .autostart import set_autostart
 from .config import ServiceConfig
 from .engines.ffmpeg_manager import FFmpegManager
 from .engines.runtime_manager import EngineRuntimeManager
@@ -167,6 +166,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.self_test:
         payload = run_self_test()
+        if output := os.environ.get("SAVEKIT_SELF_TEST_OUTPUT"):
+            Path(output).write_text(json.dumps(payload), encoding="utf-8")
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         sys.stdout.flush()
         sys.exit(0)
@@ -254,12 +255,8 @@ def main(argv: list[str] | None = None) -> None:
             return app.state.jobs.is_paused
 
         def toggle_autostart() -> bool:
-            s = app.state.db.get_settings()
-            s.autoStart = not s.autoStart
-            app.state.db.save_settings(s)
-            if os.environ.get("SAVEKIT_SKIP_OS_TASKS") != "1":
-                set_autostart(s.autoStart)
-            return s.autoStart
+            app.state.apply_settings_update({"autoStart": not app.state.db.get_settings().autoStart})
+            return app.state.db.get_settings().autoStart
 
         def tooltip_text() -> str:
             active_cnt, speed_bps = app.state.jobs.active_summary()

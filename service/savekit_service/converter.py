@@ -47,7 +47,7 @@ def detect_hwaccel_encoders(ffmpeg_path: Path | None) -> dict[str, Any]:
         proc = subprocess.run(
             [str(ffmpeg_path), "-hide_banner", "-encoders"],
             capture_output=True,
-            text=True,
+            encoding="utf-8", errors="replace",
             timeout=10,
             check=False,
         )
@@ -254,7 +254,7 @@ def run_convert_recipe(
             params=opts_map,
             hw_encoder=hw,
         )
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
         try:
             assert proc.stdout is not None
             for raw_line in proc.stdout:

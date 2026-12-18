@@ -36,6 +36,9 @@ dev = [
     "mypy>=1.11",
 ]
 
+[tool.setuptools.packages.find]
+include = ["savekit_service*", "savekit_worker*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

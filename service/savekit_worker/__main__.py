@@ -59,7 +59,7 @@ def _cmd_selftest() -> int:
     deno_usable = False
     if deno_bin:
         try:
-            proc = subprocess.run([deno_bin, "--version"], capture_output=True, text=True, timeout=6, check=False)
+            proc = subprocess.run([deno_bin, "--version"], capture_output=True, encoding="utf-8", errors="replace", timeout=6, check=False)
             if proc.returncode == 0 and proc.stdout:
                 deno_ver = proc.stdout.splitlines()[0].replace("deno ", "").strip()
                 deno_usable = True
@@ -97,8 +97,8 @@ def _read_stdin_json() -> dict[str, Any]:
 
 
 def _emit_error(exc: BaseException, url: str) -> int:
-    from savekit_service.engines.errors import classify_error
-    from savekit_service.engines.ytdlp_engine import AuthRequiredError, extract_domain
+    from .errors import classify_error
+    from .ytdlp_engine import AuthRequiredError, extract_domain
 
     category, msg = classify_error(exc, url)
     payload: dict[str, Any] = {
@@ -114,7 +114,7 @@ def _emit_error(exc: BaseException, url: str) -> int:
 
 
 def _cmd_extract(req: dict[str, Any]) -> int:
-    from savekit_service.engines.ytdlp_engine import YtDlpEngine
+    from .ytdlp_engine import YtDlpEngine
 
     url = str(req.get("url") or "")
     cookiefile = Path(req["cookiefile"]) if req.get("cookiefile") else None
@@ -123,15 +123,15 @@ def _cmd_extract(req: dict[str, Any]) -> int:
         deno_path=req.get("denoPath"),
     )
     try:
-        info = engine.extract_info(url, cookiefile=cookiefile)
-        _emit({"event": "info", "data": info.model_dump()})
+        info = engine.extract_data(url, cookiefile=cookiefile)
+        _emit({"event": "info", "data": info})
         return 0
     except Exception as exc:
         return _emit_error(exc, url)
 
 
 def _cmd_items(req: dict[str, Any]) -> int:
-    from savekit_service.engines.ytdlp_engine import YtDlpEngine
+    from .ytdlp_engine import YtDlpEngine
 
     url = str(req.get("url") or "")
     cookiefile = Path(req["cookiefile"]) if req.get("cookiefile") else None
@@ -153,11 +153,11 @@ def _cmd_items(req: dict[str, Any]) -> int:
 
 
 def _cmd_download(req: dict[str, Any]) -> int:
-    from savekit_service.engines.ytdlp_engine import YtDlpEngine
-    from savekit_service.models import DownloadOptions
+    from .ytdlp_engine import YtDlpEngine
+    from types import SimpleNamespace
 
     url = str(req.get("url") or "")
-    options = DownloadOptions.model_validate(req.get("options") or {})
+    options = SimpleNamespace(**req["options"])  # Validated and fully populated by WorkerClient
     download_root = Path(req["downloadRoot"])
     filename_template = str(req.get("filenameTemplate") or "{platform}/{uploader}/{date}_{title}.{ext}")
     cookiefile = Path(req["cookiefile"]) if req.get("cookiefile") else None

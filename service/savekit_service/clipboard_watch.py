@@ -275,6 +275,8 @@ class ClipboardWatcher:
             self._stop_event.wait(self._poll_interval)
 
     def _run_win32_loop(self) -> None:  # pragma: no cover - Win32 message loop
+        if sys.platform != "win32":
+            return
         import ctypes
         from ctypes import wintypes
 

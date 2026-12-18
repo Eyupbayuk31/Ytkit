@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -192,3 +193,87 @@ def test_self_test_schema(tmp_path: Path):
     assert isinstance(data["engines"], dict)
     assert "jsRuntime" in data["engines"]
     assert "version" in data
+
+
+def test_isolated_extract(tmp_path: Path, monkeypatch):
+    import shutil
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    root = tmp_path / "bundle"
+    if os.getenv("SAVEKIT_SMOKE_ROOT"):
+        root = Path(os.environ["SAVEKIT_SMOKE_ROOT"])
+    else:
+        shutil.copytree(Path(__file__).parents[1] / "savekit_worker", root / "worker-src" / "savekit_worker")
+    assert (root / "worker-src" / "savekit_worker" / "ytdlp_engine.py").is_file()
+    monkeypatch.setattr(sys, "_MEIPASS", str(root), raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SAVEKIT_ENGINE_PYTHON", os.getenv("SAVEKIT_SMOKE_PYTHON", sys.executable))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    (tmp_path / "sample.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + bytes(8192))
+    handler = partial(SimpleHTTPRequestHandler, directory=str(tmp_path))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            client = WorkerClient(EngineRuntimeManager(tmp_path / "engines"))
+            url = f"http://127.0.0.1:{server.server_port}/sample.mp4"
+            assert client.extract_info(url).title == "sample"
+            result = client.download(
+                url=url, options=DownloadOptions(embedMetadata=False), download_root=tmp_path / "out",
+                filename_template="{title}.{ext}", progress_cb=lambda _: None,
+                cancel_event=threading.Event(), pause_event=threading.Event(),
+            )
+            assert Path(result["outputPath"]).read_bytes() == (tmp_path / "sample.mp4").read_bytes()
+        finally:
+            server.shutdown()
+
+
+def test_pause_worker_tree_and_drain_stderr(tmp_path: Path, monkeypatch):
+    (tmp_path / "pause_worker.py").write_text("""
+import json, sys, subprocess, time
+from pathlib import Path
+part = Path(json.loads(input())["downloadRoot"]) / "sample.part"
+if part.exists():
+    print(json.dumps({"event":"result", "data":{"partial":part.read_text()}}))
+else:
+    part.write_text("preserved")
+    sys.stderr.write("x" * 1000000)
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"], stdout=sys.stdout)
+    print(json.dumps({"event":"progress", "data":{}}), flush=True)
+    time.sleep(8)
+""", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    client = WorkerClient(EngineRuntimeManager(tmp_path), worker_module="pause_worker")
+    pause = threading.Event()
+
+    def on_progress(_):
+        pause.set()
+        threading.Timer(0.8, pause.clear).start()
+
+    start = time.monotonic()
+    result = client.download(
+        url="https://example.org", options=DownloadOptions(), download_root=tmp_path,
+        filename_template="{title}.{ext}", progress_cb=on_progress,
+        cancel_event=threading.Event(), pause_event=pause,
+    )
+    assert result["partial"] == "preserved"
+    assert 0.75 < time.monotonic() - start < 7
+
+
+def test_query_timeout(tmp_path: Path):
+    from savekit_service.engines.ytdlp_engine import EngineError
+
+    client = WorkerClient(EngineRuntimeManager(tmp_path))
+    for query in (client.extract_info, client.extract_items_page):
+        with pytest.raises(EngineError, match="zaman aşımı"):
+            query("https://example.org", timeout=0)
+
+
+def test_runtime_rejects_corrupt_download(tmp_path: Path, monkeypatch):
+    from savekit_service.engines import runtime_manager
+
+    dest = tmp_path / "runtime.zip"
+    monkeypatch.setattr(runtime_manager.urllib.request, "urlretrieve", lambda url, path: path.write_bytes(b"bad"))
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        runtime_manager._verified_download("https://example.org", dest, "0" * 64)
+    assert not dest.exists()

@@ -131,7 +131,7 @@ class EngineUpdater:
 
         ff = self.ffmpeg.ffmpeg_path()
         if ff and ff.exists():
-            ff_proc = subprocess.run([str(ff), "-version"], capture_output=True, text=True, timeout=15, check=False)
+            ff_proc = subprocess.run([str(ff), "-version"], capture_output=True, encoding="utf-8", errors="replace", timeout=15, check=False)
             if ff_proc.returncode != 0:
                 return False, "FFmpeg smoke testi başarısız."
 
@@ -146,7 +146,7 @@ class EngineUpdater:
             proc = subprocess.run(
                 [str(py), "-m", "pip", "install", "--quiet", "--no-warn-script-location", "-r", str(pinned)],
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 timeout=180,
                 check=False,
             )
@@ -189,7 +189,7 @@ class EngineUpdater:
                 "--no-warn-script-location",
                 *BASE_ENGINE_PACKAGES,
             ]
-            proc_base = subprocess.run(cmd_base, capture_output=True, text=True, timeout=240, check=False)
+            proc_base = subprocess.run(cmd_base, capture_output=True, encoding="utf-8", errors="replace", timeout=240, check=False)
             if proc_base.returncode != 0:
                 raise RuntimeError((proc_base.stderr or proc_base.stdout or "Motor paket güncellemesi başarısız")[-300:])
 
@@ -206,7 +206,7 @@ class EngineUpdater:
             if effective_channel == "nightly":
                 cmd_yt.append("--pre")
             cmd_yt.append("yt-dlp[default,curl-cffi]")
-            proc_yt = subprocess.run(cmd_yt, capture_output=True, text=True, timeout=240, check=False)
+            proc_yt = subprocess.run(cmd_yt, capture_output=True, encoding="utf-8", errors="replace", timeout=240, check=False)
             if proc_yt.returncode != 0:
                 raise RuntimeError((proc_yt.stderr or proc_yt.stdout or "yt-dlp güncellemesi başarısız")[-300:])
 

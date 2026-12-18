@@ -66,7 +66,7 @@ class GalleryDlEngine:
         proc = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8", errors="replace",
             timeout=45,
             check=False,
         )
@@ -238,7 +238,7 @@ class GalleryDlEngine:
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8", errors="replace",
         )
 
         downloaded_paths: list[Path] = []

@@ -3,9 +3,11 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 function pickPython(): string {
-  const repoRoot = path.resolve(__dirname, '..', '..');
   const winVenv = path.join(repoRoot, 'service', '.venv', 'Scripts', 'python.exe');
   if (fs.existsSync(winVenv)) return winVenv;
   const nixVenv = path.join(repoRoot, 'service', '.venv', 'bin', 'python');
@@ -35,7 +37,6 @@ test('offline smoke: open panel, queue download with SAVEKIT_FAKE_ENGINE=1, see 
   fs.mkdirSync(dlDir, { recursive: true });
 
   const port = 48788;
-  const repoRoot = path.resolve(__dirname, '..', '..');
   const py = pickPython();
 
   const child: ChildProcess = spawn(
@@ -66,6 +67,8 @@ test('offline smoke: open panel, queue download with SAVEKIT_FAKE_ENGINE=1, see 
     await page.goto(`http://127.0.0.1:${port}/?token=${encodeURIComponent(cfg.token)}`);
     await expect(page.getByRole('heading', { name: 'SaveKit' })).toBeVisible();
 
+    await page.getByRole('button', { name: 'Sonra devam et' }).click();
+
     // Token must be scrubbed from browser address bar
     await expect.poll(() => page.url()).not.toContain(cfg.token);
 
@@ -88,6 +91,13 @@ test('offline smoke: open panel, queue download with SAVEKIT_FAKE_ENGINE=1, see 
         return data.jobs.find((j) => j.status === 'completed')?.outputPath ?? null;
       }, { timeout: 15_000 })
       .toBeTruthy();
+
+    await page.getByRole('button', { name: 'Ayarlar', exact: true }).click();
+    await page.getByLabel('Dil', { exact: true }).selectOption('en');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect(page.getByText('Settings saved.', { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
   } finally {
     child.kill();
     try {

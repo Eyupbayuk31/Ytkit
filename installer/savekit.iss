@@ -41,11 +41,12 @@ Name: "{group}\SaveKit Kaldır"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\SaveKit"; Filename: "{app}\service\{#MyAppExeName}"; Parameters: "--tray --open-panel"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\service\{#MyAppExeName}"; Parameters: "--tray --background"; Flags: nowait; Check: WizardSilent
 Filename: "{app}\service\{#MyAppExeName}"; Parameters: "--tray --open-panel"; Flags: nowait postinstall skipifsilent; Description: "SaveKit uygulamasını başlat"
 Filename: "{app}\first_run.html"; Flags: shellexec postinstall skipifsilent; Description: "Tarayıcı eklentisi yükleme ve eşleştirme rehberini aç"
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -Command ""$cfgPath = Join-Path $env:LOCALAPPDATA 'SaveKit\config.json'; if (Test-Path $cfgPath) {{ try {{ $c = Get-Content $cfgPath -Raw | ConvertFrom-Json; Invoke-RestMethod -Method Post -Uri ('http://127.0.0.1:' + ($c.port ? $c.port : 48721) + '/api/service/shutdown') -Headers @{{'X-SaveKit-Token'=$c.token}} -TimeoutSec 3 | Out-Null }} catch {{}} }}; Start-Sleep -Seconds 2"""; Flags: runhidden; RunOnceId: "GracefulStopSaveKit"
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -Command ""$cfgPath = Join-Path $env:LOCALAPPDATA 'SaveKit\config.json'; if (Test-Path $cfgPath) {{ try {{ $c = Get-Content $cfgPath -Raw | ConvertFrom-Json; Invoke-RestMethod -Method Post -Uri ('http://127.0.0.1:' + $(if ($c.port) {{ $c.port } else {{ 48721 }) + '/api/service/shutdown') -Headers @{{'X-SaveKit-Token'=$c.token} -TimeoutSec 3 | Out-Null } catch {{} }; Start-Sleep -Seconds 2"""; Flags: runhidden; RunOnceId: "GracefulStopSaveKit"
 Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillSaveKit"
 Filename: "schtasks.exe"; Parameters: "/Delete /TN SaveKitLocalService /F"; Flags: runhidden; RunOnceId: "DeleteSaveKitTask"
 Filename: "reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v SaveKit /f"; Flags: runhidden; RunOnceId: "DeleteSaveKitRunKey"
@@ -94,7 +95,9 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
-    if not WizardIsTaskSelected('autostart') then
+    if not FileExists(ExpandConstant('{localappdata}\SaveKit\config.json')) and
+       not FileExists(ExpandConstant('{localappdata}\SaveKit\savekit.db')) and
+       not WizardIsTaskSelected('autostart') then
     begin
       DataDir := ExpandConstant('{localappdata}\SaveKit');
       ForceDirectories(DataDir);

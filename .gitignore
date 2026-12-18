@@ -39,6 +39,9 @@ Thumbs.db
 .vscode/
 .idea/
 
+dashboard/test-results/
+dashboard/playwright-report/
+
 # Installer build outputs
 installer/dist/
 installer/build/

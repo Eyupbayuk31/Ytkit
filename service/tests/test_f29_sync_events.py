@@ -65,3 +65,20 @@ def test_extension_hello_suggests_reload_on_version_mismatch(tmp_path: Path, mon
 
             seen = [ws.receive_json()["type"] for _ in range(2)]
             assert "extension.outdated" in seen
+
+
+def test_extension_version_order_and_port_proof(tmp_path, monkeypatch):
+    import hmac
+    from savekit_service.extension_routes import _needs_reload
+
+    assert _needs_reload("1.10.0", "1.9.9")
+    assert not _needs_reload("1.9.9", "1.10.0")
+    assert not _needs_reload("1.2", "1.2.0")
+    assert not _needs_reload("1.2", "invalid")
+    monkeypatch.setenv("SAVEKIT_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("SAVEKIT_SKIP_OS_TASKS", "1")
+    cfg = ServiceConfig(data_dir=tmp_path, port=48724)
+    nonce = "a" * 64
+    with TestClient(create_app(cfg)) as client:
+        res = client.get("/api/extension/proof", params={"nonce": nonce})
+        assert res.json() == {"proof": hmac.digest(cfg.token.encode(), f"savekit:48724:{nonce}".encode(), "sha256").hex()}

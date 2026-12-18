@@ -11,17 +11,15 @@ from urllib.parse import urlparse
 
 from fastapi import Header, HTTPException, Request, status
 
+from savekit_worker.paths import (
+    INVALID_FILENAME_CHARS_RE as INVALID_FILENAME_CHARS_RE,
+    RESERVED_WINDOWS_NAMES as RESERVED_WINDOWS_NAMES,
+    sanitize_filename_part as sanitize_filename_part,
+)
+
 ALLOWED_ORIGIN_RE = re.compile(
     r"^(chrome-extension://[a-z]{32}|moz-extension://[0-9a-f-]+|http://127\.0\.0\.1(?::\d+)?)$"
 )
-
-INVALID_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-RESERVED_WINDOWS_NAMES = {
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
-}
-
 
 def is_allowed_origin(origin: str | None) -> bool:
     if not origin:
@@ -81,16 +79,6 @@ def validate_public_url(url: str, *, resolve_dns: bool = True) -> str:
                 pass
 
     return cleaned
-
-
-def sanitize_filename_part(name: str, fallback: str = "untitled", max_len: int = 120) -> str:
-    cleaned = INVALID_FILENAME_CHARS_RE.sub("_", (name or "").strip())
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    if not cleaned:
-        cleaned = fallback
-    if cleaned.upper() in RESERVED_WINDOWS_NAMES:
-        cleaned = f"_{cleaned}"
-    return cleaned[:max_len].rstrip(" .") or fallback
 
 
 def resolve_safe_output_path(base_dir: Path, relative_parts: list[str]) -> Path:

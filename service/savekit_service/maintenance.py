@@ -65,6 +65,7 @@ def restore_backup_zip(
 
         raw_settings = json.loads(zf.read("settings.json").decode("utf-8"))
         clean_settings = {k: v for k, v in raw_settings.items() if k not in SECRET_KEYS}
+        clean_settings["hooks"] = db.get_settings().hooks.model_dump()
         merged_settings = (
             merge_settings_patch(db.get_settings(), clean_settings) if mode == "merge" else clean_settings
         )

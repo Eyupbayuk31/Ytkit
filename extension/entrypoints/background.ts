@@ -5,6 +5,8 @@ import {
   buildLegacySettingsMigrationPatch,
   classifyDownloadResponse,
   discoverServiceBaseUrl,
+  needsReload,
+  verifyService,
   parseReadableApiError,
 } from '../lib/sync';
 import { DetectedStream, DownloadOptions, JobSummary, MediaInfo, UserSettings } from '../lib/types';
@@ -86,7 +88,16 @@ async function fetchWithPortDiscovery(path: string, init: RequestInit = {}): Pro
   if (!headers.has('Content-Type') && init.body) {
     headers.set('Content-Type', 'application/json');
   }
-  if (cfg.token) headers.set('X-SaveKit-Token', cfg.token);
+  if (cfg.token) {
+    const base = await discoverServiceBaseUrl(cfg.baseUrl, fetch, cfg.token);
+    if (!base) throw new Error('SaveKit kimliği doğrulanamadı. Servisi veya eşleştirmeyi kontrol edin.');
+    if (base !== cfg.baseUrl) {
+      await chrome.storage.local.set({ savekitBaseUrl: base });
+      void ensureWebSocket();
+    }
+    headers.set('X-SaveKit-Token', cfg.token);
+    return fetch(base + path, { ...init, headers, redirect: 'error' });
+  }
 
   try {
     return await fetch(`${cfg.baseUrl}${path}`, { ...init, headers });
@@ -282,6 +293,21 @@ function browserName(): string {
   return 'Google Chrome';
 }
 
+let reloading = false;
+
+async function reloadOnce(expected: unknown): Promise<void> {
+  if (reloading || !needsReload(chrome.runtime.getManifest().version, expected)) return;
+  reloading = true;
+  try {
+    const { savekitReloadVersion } = await chrome.storage.local.get('savekitReloadVersion');
+    if (savekitReloadVersion === expected) return;
+    await chrome.storage.local.set({ savekitReloadVersion: expected });
+    chrome.runtime.reload();
+  } finally {
+    reloading = false;
+  }
+}
+
 async function sayHello(): Promise<void> {
   try {
     const resp = await fetchWithPortDiscovery('/api/extension/hello', {
@@ -290,9 +316,9 @@ async function sayHello(): Promise<void> {
       body: JSON.stringify({ version: chrome.runtime.getManifest().version, browser: browserName() }),
     });
     if (resp.ok) {
-      const data = (await resp.json()) as { reloadSuggested?: boolean };
+      const data = (await resp.json()) as { reloadSuggested?: boolean; expectedVersion?: string };
       if (data.reloadSuggested) {
-        chrome.runtime.reload();
+        await reloadOnce(data.expectedVersion);
       }
     }
   } catch {
@@ -354,6 +380,8 @@ async function ensureWebSocket(): Promise<void> {
   if (!cfg.token) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
+  if (!await verifyService(cfg.baseUrl, cfg.token).catch(() => false)) return;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   const wsUrl = cfg.baseUrl.replace(/^http/, 'ws') + `/ws?token=${encodeURIComponent(cfg.token)}`;
   try {
     ws = new WebSocket(wsUrl);
@@ -365,7 +393,10 @@ async function ensureWebSocket(): Promise<void> {
       try {
         const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
         const type = String(msg.type || '');
-        if (type === 'settings.updated' && msg.settings) {
+        if (type === 'security.token_rotated') {
+          void chrome.storage.local.remove('savekitToken').then(() => autoPair());
+          ws?.close();
+        } else if (type === 'settings.updated' && msg.settings) {
           void chrome.storage.local.set({ savekitSettings: msg.settings });
         } else if (type === 'permissions.updated' && Array.isArray(msg.permissions)) {
           const policies: Record<string, 'always' | 'deny'> = {};
@@ -374,7 +405,7 @@ async function ensureWebSocket(): Promise<void> {
           }
           void chrome.storage.local.set({ savekitSitePolicies: policies });
         } else if (type === 'extension.outdated') {
-          chrome.runtime.reload();
+          void reloadOnce(msg.expectedVersion);
           return;
         } else if (type === 'job.created' && msg.job) {
           const j = msg.job as JobSummary;
@@ -555,12 +586,15 @@ export default defineBackground(() => {
     void (async () => {
       try {
         if (msg.type === 'SAVEKIT_HEALTH') {
+          if (msg.retryPair) {
+            await chrome.storage.local.remove(['savekitToken', 'savekitPairRequest', 'savekitPairState']);
+            ws?.close();
+          }
           void sayHello();
           const resp = await fetchWithPortDiscovery('/api/health');
           const data = await resp.json();
           const cfg = await getConfig();
           if (!cfg.token) {
-            if (msg.retryPair) await chrome.storage.local.remove(['savekitPairRequest', 'savekitPairState']);
             void autoPair();
           } else {
             void syncFromService();

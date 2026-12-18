@@ -28,6 +28,8 @@ def ensure_inside_root(path: Path, allowed_root: Path) -> Path:
 
 
 def _win32_recycle(target: Path) -> None:
+    if sys.platform != "win32":
+        raise OSError("Windows Recycle Bin unavailable")
     import ctypes
     from ctypes import wintypes
 

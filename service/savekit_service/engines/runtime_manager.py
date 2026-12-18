@@ -8,6 +8,7 @@ zip + pip) while letting dev runs reuse the active `.venv` or `SAVEKIT_ENGINE_PY
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
@@ -20,9 +21,21 @@ from typing import Any
 
 logger = logging.getLogger("savekit.runtime")
 
-EMBED_PYTHON_VERSION = "3.12.8"
+EMBED_PYTHON_VERSION = "3.13.12"
 EMBED_PYTHON_URL = f"https://www.python.org/ftp/python/{EMBED_PYTHON_VERSION}/python-{EMBED_PYTHON_VERSION}-embed-amd64.zip"
-GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
+EMBED_SHA256 = "76f238f606250c87c6beac75dccd35ee99070a13490555936abb6cb64ecce3d0"
+PIP_URL = "https://files.pythonhosted.org/packages/de/f0/c81e05b613866b76d2d1066490adf1a3dbc4ee9d9c839961c3fc8a6997af/pip-26.0.1-py3-none-any.whl"
+PIP_SHA256 = "bdb1b08f4274833d62c1aa29e20907365a2ceb950410df15fc9521bad440122b"
+
+
+def _verified_download(url: str, path: Path, digest: str) -> None:
+    urllib.request.urlretrieve(url, path)
+    with path.open("rb") as stream:
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    if actual != digest:
+        path.unlink(missing_ok=True)
+        raise RuntimeError(f"SHA-256 doğrulaması başarısız: {path.name}")
+
 
 BASE_ENGINE_PACKAGES = [
     "yt-dlp-ejs",
@@ -108,7 +121,7 @@ class EngineRuntimeManager:
             proc = subprocess.run(
                 [str(deno), "--version"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 timeout=8,
                 check=False,
             )
@@ -124,20 +137,11 @@ class EngineRuntimeManager:
         return dict(result)
 
     def worker_env(self, *, ffmpeg_dir: Path | None = None) -> dict[str, str]:
-        """Build subprocess env so `python -m savekit_worker` can always import savekit_worker and find deno/ffmpeg."""
+        """Keep service DLLs and extensions out of the worker interpreter."""
         env = dict(os.environ)
-        search_roots: list[str] = []
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass:
-            search_roots.append(str(meipass))
-        service_root = Path(__file__).resolve().parents[2]
-        if (service_root / "savekit_worker").exists():
-            search_roots.append(str(service_root))
-        existing_pp = env.get("PYTHONPATH", "")
-        if existing_pp:
-            search_roots.append(existing_pp)
-        if search_roots:
-            env["PYTHONPATH"] = os.pathsep.join(search_roots)
+        if getattr(sys, "_MEIPASS", None):
+            env.pop("PYTHONPATH", None)
+            env.pop("PYTHONHOME", None)
 
         path_entries: list[str] = []
         deno = self.resolve_deno_path()
@@ -161,10 +165,11 @@ class EngineRuntimeManager:
 
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         zip_path = self.engines_dir / "python-embed.zip"
-        get_pip_path = self.engines_dir / "get-pip.py"
+        pip_path = self.engines_dir / PIP_URL.split("/")[-1]
 
         logger.info("Downloading embeddable Python %s for isolated engine runtime...", EMBED_PYTHON_VERSION)
-        urllib.request.urlretrieve(EMBED_PYTHON_URL, zip_path)
+        _verified_download(EMBED_PYTHON_URL, zip_path, EMBED_SHA256)
+        _verified_download(PIP_URL, pip_path, PIP_SHA256)
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(self.runtime_dir)
         zip_path.unlink(missing_ok=True)
@@ -178,21 +183,14 @@ class EngineRuntimeManager:
             pth.write_text(content, encoding="utf-8")
 
         py_exe = self.runtime_dir / "python.exe"
-        urllib.request.urlretrieve(GET_PIP_URL, get_pip_path)
-        proc = subprocess.run(
-            [str(py_exe), str(get_pip_path), "--no-warn-script-location"],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-        get_pip_path.unlink(missing_ok=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"Motor Python pip kurulumu başarısız: {(proc.stderr or proc.stdout)[-300:]}")
+        # The verified wheel contains the complete pure-Python pip package.
+        with zipfile.ZipFile(pip_path) as wheel:
+            wheel.extractall(self.runtime_dir / "Lib" / "site-packages")
+        pip_path.unlink()
 
         # Install base engine packages (stable) and yt-dlp (stable or nightly)
         base_cmd = [str(py_exe), "-m", "pip", "install", "--quiet", "--no-warn-script-location", *BASE_ENGINE_PACKAGES]
-        p1 = subprocess.run(base_cmd, capture_output=True, text=True, timeout=300, check=False)
+        p1 = subprocess.run(base_cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=300, check=False)
         if p1.returncode != 0:
             raise RuntimeError(f"Motor paket kurulumu başarısız: {(p1.stderr or p1.stdout)[-300:]}")
 
@@ -200,7 +198,7 @@ class EngineRuntimeManager:
         if channel == "nightly":
             yt_cmd.append("--pre")
         yt_cmd.append("yt-dlp[default,curl-cffi]")
-        p2 = subprocess.run(yt_cmd, capture_output=True, text=True, timeout=300, check=False)
+        p2 = subprocess.run(yt_cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=300, check=False)
         if p2.returncode != 0:
             raise RuntimeError(f"yt-dlp kurulumu başarısız: {(p2.stderr or p2.stdout)[-300:]}")
 

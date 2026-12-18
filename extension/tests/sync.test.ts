@@ -4,6 +4,7 @@ import {
   buildLegacySettingsMigrationPatch,
   classifyDownloadResponse,
   discoverServiceBaseUrl,
+  needsReload,
   isHoverEnabledForHost,
   mapServiceSponsorBlock,
   parseReadableApiError,
@@ -127,4 +128,18 @@ describe('F29 extension-service sync helpers', () => {
     await afterWake.clearTab(7);
     expect(await afterWake.list(7)).toHaveLength(0);
   });
+});
+
+it('ignores old, equivalent and malformed extension versions', () => {
+  expect(needsReload('1.9', '1.10')).toBe(true);
+  expect(needsReload('1.10', '1.9')).toBe(false);
+  expect(needsReload('1.10', '1.10.0')).toBe(false);
+  expect(needsReload('1.10', 'dev')).toBe(false);
+});
+
+it('rejects impersonators during paired discovery without disclosing credentials', async () => {
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ service: 'savekit', proof: 'wrong' })));
+  expect(await discoverServiceBaseUrl('http://127.0.0.1:48721', fetcher, 'secret')).toBeNull();
+  expect(fetcher).toHaveBeenCalled();
+  expect(JSON.stringify(fetcher.mock.calls)).not.toContain('secret');
 });

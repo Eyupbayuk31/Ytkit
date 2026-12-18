@@ -73,7 +73,7 @@ def probe_media_metadata(path: Path, ffprobe_path: Path | None) -> dict[str, Any
                 str(path),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8", errors="replace",
             timeout=15,
             check=False,
         )

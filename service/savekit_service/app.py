@@ -50,7 +50,8 @@ from .engines.ffmpeg_manager import FFmpegManager
 from .engines.router import EngineRouter
 from .engines.runtime_manager import EngineRuntimeManager
 from .engines.ytdlp_engine import AuthRequiredError
-from .hooks import dispatch_job_hooks, validate_loopback_webhook_url
+from .extension_routes import extension_router
+from .hooks import validate_hook_program, dispatch_job_hooks, validate_loopback_webhook_url
 from .jobs import JobManager, JobStateError
 from .library import LibraryManager, read_audio_tags, write_audio_tags
 from .logging_setup import redact_sensitive_text, setup_logging
@@ -150,11 +151,6 @@ class PairRequestBody(BaseModel):
 class PairPollBody(BaseModel):
     requestId: str
     secret: str
-
-
-class ExtensionHelloRequest(BaseModel):
-    version: str | None = None
-    browser: str | None = None
 
 
 class OpenExtensionsRequest(BaseModel):
@@ -1090,42 +1086,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             await _paired()
         return {"ok": True}
 
-    def _read_installed_extension_version() -> str | None:
-        ext_dir = onboarding_mod.find_extension_dir()
-        if ext_dir is None:
-            return None
-        manifest_path = ext_dir / "manifest.json"
-        if not manifest_path.exists():
-            return None
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            ver = data.get("version")
-            return str(ver).strip() if ver else None
-        except Exception:
-            return None
-
-    # ── First-run setup wizard ─────────────────────────────────────────────
-    @app.post("/api/extension/hello")
-    async def extension_hello(body: ExtensionHelloRequest, request: Request) -> dict[str, Any]:
-        """Unauthenticated on purpose (an unpaired extension has no token): it only records
-        that an extension is installed; it returns nothing sensitive and changes no setting."""
-        origin = request.headers.get("origin", "")
-        if origin and not origin.startswith(("chrome-extension://", "moz-extension://")):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Yalnızca tarayıcı eklentisi.")
-        reported_ver = (body.version or "")[:32] or None
-        if onboarding.mark_extension_seen(reported_ver, body.browser):
-            await ws_manager.broadcast({"type": "onboarding.updated", "extension": True})
-        expected_ver = _read_installed_extension_version()
-        reload_suggested = bool(expected_ver and reported_ver and expected_ver != reported_ver)
-        if reload_suggested:
-            await ws_manager.broadcast(
-                {
-                    "type": "extension.outdated",
-                    "reportedVersion": reported_ver,
-                    "expectedVersion": expected_ver,
-                }
-            )
-        return {"ok": True, "expectedVersion": expected_ver, "reloadSuggested": reload_suggested}
+    app.include_router(extension_router(svc_config, onboarding, ws_manager))
 
     @app.get("/api/onboarding/status")
     async def onboarding_status(_: str = Depends(require_token)) -> dict[str, Any]:
@@ -1205,15 +1166,24 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             "adapters": db.list_adapter_reports(),
         }
 
-    def _apply_settings_update(patch: dict[str, Any]) -> dict[str, Any] | JSONResponse:
+    def _check_hooks(prev: UserSettings, validated: UserSettings, request: Request | None) -> None:
+        if validated.hooks == prev.hooks:
+            return
+        if validated.hooks.onCompleteProgram:
+            validate_hook_program(validated.hooks.onCompleteProgram)
+        if validated.hooks.onCompleteWebhookUrl:
+            validate_loopback_webhook_url(validated.hooks.onCompleteWebhookUrl)
+        if validated.hooks.onFailedWebhookUrl:
+            validate_loopback_webhook_url(validated.hooks.onFailedWebhookUrl)
+        if request is None or request.headers.get("origin") != f"http://127.0.0.1:{svc_config.port}":
+            raise HTTPException(status_code=403, detail="Kancalar yalnızca SaveKit panelinden değiştirilebilir.")
+
+    def _apply_settings_update(patch: dict[str, Any], request: Request | None = None) -> dict[str, Any] | JSONResponse:
         prev = db.get_settings()
         merged = merge_settings_patch(prev, patch)
         try:
             validated = UserSettings.model_validate(merged)
-            if validated.hooks.onCompleteWebhookUrl:
-                validate_loopback_webhook_url(validated.hooks.onCompleteWebhookUrl)
-            if validated.hooks.onFailedWebhookUrl:
-                validate_loopback_webhook_url(validated.hooks.onFailedWebhookUrl)
+            _check_hooks(prev, validated, request)
         except ValidationError as exc:
             summary, fields = format_settings_validation_errors(exc)
             return JSONResponse(
@@ -1236,19 +1206,23 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         ws_manager.broadcast_threadsafe({"type": "settings.updated", "settings": dumped})
         return {"settings": dumped, "autostartMessage": autostart_msg}
 
+    app.state.apply_settings_update = _apply_settings_update
+
     @app.put("/api/settings")
     async def put_settings(
+        request: Request,
         body: dict[str, Any] = Body(...),
         _: str = Depends(require_token),
     ):
-        return _apply_settings_update(body)
+        return _apply_settings_update(body, request)
 
     @app.patch("/api/settings")
     async def patch_settings(
+        request: Request,
         body: dict[str, Any] = Body(...),
         _: str = Depends(require_token),
     ):
-        return _apply_settings_update(body)
+        return _apply_settings_update(body, request)
 
     @app.get("/api/settings/export")
     async def export_settings(_: str = Depends(require_token)) -> Response:
@@ -1262,6 +1236,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
 
     @app.post("/api/settings/import")
     async def import_settings(
+        request: Request,
         body: dict[str, Any] = Body(...),
         dry_run: bool = Query(default=False, alias="dryRun"),
         _: str = Depends(require_token),
@@ -1273,10 +1248,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         merged = merge_settings_patch(prev, sanitized)
         try:
             validated = UserSettings.model_validate(merged)
-            if validated.hooks.onCompleteWebhookUrl:
-                validate_loopback_webhook_url(validated.hooks.onCompleteWebhookUrl)
-            if validated.hooks.onFailedWebhookUrl:
-                validate_loopback_webhook_url(validated.hooks.onFailedWebhookUrl)
+            _check_hooks(prev, validated, request)
         except ValidationError as exc:
             summary, fields = format_settings_validation_errors(exc)
             return JSONResponse(
@@ -1296,7 +1268,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 diff[k] = {"from": old_val, "to": new_val}
         if dry_run:
             return {"dryRun": True, "changedCount": len(diff), "diff": diff, "settings": new_dump}
-        applied = _apply_settings_update(sanitized)
+        applied = _apply_settings_update(sanitized, request)
         if isinstance(applied, JSONResponse):
             return applied
         return {"dryRun": False, "changedCount": len(diff), "diff": diff, **applied}

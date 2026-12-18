@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
@@ -82,13 +83,38 @@ def is_metered_connection() -> bool:
                 ),
             ],
             capture_output=True,
-            text=True,
+            encoding=("oem" if os.name == "nt" else "utf-8"), errors="replace",
             timeout=4,
             check=False,
         )
         return "METERED" in (proc.stdout or "").upper()
     except Exception:
         return False
+
+
+def verify_update_publisher(installer: Path) -> None:
+    """Signed installations must update from the same trusted signing certificate."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    command = """
+$ErrorActionPreference = 'Stop'
+$current = Get-AuthenticodeSignature -LiteralPath $env:SAVEKIT_CURRENT_EXE
+$next = Get-AuthenticodeSignature -LiteralPath $env:SAVEKIT_UPDATE_EXE
+if ($current.Status -eq 'NotSigned' -and $next.Status -eq 'NotSigned') { exit 2 }
+if ($current.Status -ne 'Valid' -or $next.Status -ne 'Valid') { exit 1 }
+if ($current.SignerCertificate.Thumbprint -ne $next.SignerCertificate.Thumbprint) { exit 1 }
+exit 0
+"""
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    proc = subprocess.run(
+        [str(shell), "-NoProfile", "-NonInteractive", "-Command", command],
+        env={**os.environ, "SAVEKIT_CURRENT_EXE": sys.executable, "SAVEKIT_UPDATE_EXE": str(installer)},
+        capture_output=True, timeout=30, check=False,
+    )
+    if proc.returncode == 2:
+        logger.warning("Unsigned installation and update. Only SHA-256 verified.")
+    elif proc.returncode != 0:
+        raise ValueError("Kurulum dosyasının yayıncı imzası doğrulanamadı.")
 
 
 class AppUpdater:
@@ -221,6 +247,7 @@ class AppUpdater:
         if not verify_sha256(dest, str(expected_sha)):
             dest.unlink(missing_ok=True)
             raise ValueError("Kurulum dosyası SHA-256 doğrulamasından geçemedi; dosya silindi.")
+        verify_update_publisher(dest)
         return dest
 
     def launch_silent_installer(self, installer_path: Path) -> None:

@@ -13,6 +13,7 @@ Also includes:
 
 from __future__ import annotations
 
+from functools import cache
 import logging
 import os
 import shlex
@@ -182,13 +183,14 @@ def build_task_xml(command: str, *, delay_seconds: int = DEFAULT_STARTUP_DELAY_S
     )
 
 
+@cache
 def _query_legacy_task() -> bool:
     if sys.platform != "win32":
         return False
     proc = subprocess.run(
         ["schtasks.exe", "/Query", "/TN", TASK_NAME],
         capture_output=True,
-        text=True,
+        encoding=("oem" if os.name == "nt" else "utf-8"), errors="replace",
         check=False,
     )
     return proc.returncode == 0
@@ -201,11 +203,13 @@ def _delete_legacy_task() -> None:
         subprocess.run(
             ["schtasks.exe", "/Delete", "/TN", TASK_NAME, "/F"],
             capture_output=True,
-            text=True,
+            encoding=("oem" if os.name == "nt" else "utf-8"), errors="replace",
             check=False,
         )
     except OSError:
         pass
+    finally:
+        _query_legacy_task.cache_clear()
 
 
 def create_hardened_task(command: str, *, delay_seconds: int = DEFAULT_STARTUP_DELAY_SEC) -> tuple[bool, str]:
@@ -220,7 +224,7 @@ def create_hardened_task(command: str, *, delay_seconds: int = DEFAULT_STARTUP_D
         proc = subprocess.run(
             ["schtasks.exe", "/Create", "/TN", TASK_NAME, "/XML", str(tmp_path), "/F"],
             capture_output=True,
-            text=True,
+            encoding=("oem" if os.name == "nt" else "utf-8"), errors="replace",
             check=False,
         )
         if proc.returncode == 0:
@@ -229,6 +233,7 @@ def create_hardened_task(command: str, *, delay_seconds: int = DEFAULT_STARTUP_D
     except OSError as exc:
         return False, str(exc)
     finally:
+        _query_legacy_task.cache_clear()
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
 

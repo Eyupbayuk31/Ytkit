@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t, resolveLocale, type TranslationKey } from './i18n';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Activity,
@@ -50,12 +51,12 @@ import { QueueRail, platformName } from './components/QueueRail';
 import { StatsStrip } from './components/StatsStrip';
 import { ToastStack, useToasts, type ToastKind } from './components/Toasts';
 import { Segmented, Switch } from './components/ui';
-import { RulesPage } from './pages/RulesPage';
-import { SchedulePage } from './pages/SchedulePage';
-import { ImportExportPage } from './pages/ImportExport';
-import { SubscriptionsPage } from './pages/SubscriptionsPage';
-import { LibraryPage } from './pages/LibraryPage';
-import { ConvertPage } from './pages/ConvertPage';
+const RulesPage = lazy(() => import('./pages/RulesPage').then(m => ({ default: m.RulesPage })));
+const SchedulePage = lazy(() => import('./pages/SchedulePage').then(m => ({ default: m.SchedulePage })));
+const ImportExportPage = lazy(() => import('./pages/ImportExport').then(m => ({ default: m.ImportExportPage })));
+const SubscriptionsPage = lazy(() => import('./pages/SubscriptionsPage').then(m => ({ default: m.SubscriptionsPage })));
+const LibraryPage = lazy(() => import('./pages/LibraryPage').then(m => ({ default: m.LibraryPage })));
+const ConvertPage = lazy(() => import('./pages/ConvertPage').then(m => ({ default: m.ConvertPage })));
 
 type PageKey = 'queue' | 'history' | 'library' | 'convert' | 'rules' | 'schedule' | 'import' | 'subscriptions' | 'platforms' | 'settings' | 'system' | 'logs';
 
@@ -79,12 +80,6 @@ function dayGroup(iso: string | null | undefined): string {
   return d.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
 }
 
-const PRESET_MODES = [
-  { value: 'video', label: 'Video' },
-  { value: 'audio', label: 'Ses' },
-  { value: 'image', label: 'Görsel' },
-  { value: 'best', label: 'Otomatik' },
-];
 const PRESET_QUALITIES = ['best', '2160p', '1440p', '1080p', '720p', '480p'];
 const PRESET_AUDIO = [
   { value: 'mp3:320', label: 'MP3 320' },
@@ -368,7 +363,7 @@ export function App() {
               title: 'Pano bağlantısı algılandı',
               body: detectedUrl,
               action: {
-                label: 'İncele',
+                label: tr('composer.inspect'),
                 onClick: () => {
                   setPage('queue');
                   setPendingUrl(detectedUrl);
@@ -422,7 +417,7 @@ export function App() {
         kind: 'err',
         title: 'İndirme başarısız',
         body: j.title || j.url,
-        action: { label: 'Tekrar dene', onClick: () => void handleJobAction(j.id, 'retry') },
+        action: { label: tr('action.retry'), onClick: () => void handleJobAction(j.id, 'retry') },
       }),
     );
     finishedJobs.forEach((j) =>
@@ -610,13 +605,13 @@ export function App() {
     setFieldErrors({});
     try {
       await apiRequest('/api/settings', { method: 'PUT', body: JSON.stringify(settings) });
-      showNotice('Ayarlar kaydedildi.', 'ok');
+      showNotice(tr('settings.saved'), 'ok');
       await refreshAll();
     } catch (err) {
       if (err instanceof ApiError && err.fields) {
         setFieldErrors(err.fields);
       }
-      showError('Ayarlar kaydedilemedi.', err);
+      showError(tr('settings.failed'), err);
     } finally {
       setSavingSettings(false);
     }
@@ -659,19 +654,33 @@ export function App() {
     }
   };
 
+  const locale = resolveLocale(settings?.language);
+  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  const tr = (key: TranslationKey) => t(key, locale);
+  const PRESET_MODES = [
+    { value: 'video', label: 'Video' },
+    { value: 'audio', label: locale === 'en' ? 'Audio' : 'Ses' },
+    { value: 'image', label: locale === 'en' ? 'Image' : 'Görsel' },
+    { value: 'best', label: tr('settings.auto') },
+  ];
+  const statusLabel = (status: string) => {
+    const key = ('status.' + status) as TranslationKey;
+    const label = tr(key);
+    return label === key ? STATUS_LABELS[status] || status : label;
+  };
   const navItems: Array<{ key: PageKey; label: string; icon: typeof Download; badge?: number }> = [
-    { key: 'queue', label: 'Kuyruk', icon: Download, badge: activeJobs.length },
-    { key: 'history', label: 'Geçmiş', icon: History },
-    { key: 'library', label: 'Kütüphane', icon: FolderOpen },
-    { key: 'convert', label: 'Dönüştür', icon: RefreshCw },
-    { key: 'rules', label: 'Kurallar', icon: ListChecks },
-    { key: 'schedule', label: 'Zamanlama', icon: Activity },
-    { key: 'import', label: 'İçe / Dışa Aktar', icon: FolderOpen },
-    { key: 'subscriptions', label: 'Abonelikler', icon: RefreshCw },
-    { key: 'platforms', label: 'Platformlar', icon: ShieldCheck, badge: adapters.filter((a) => a.status === 'degraded').length || undefined },
-    { key: 'settings', label: 'Ayarlar', icon: Settings },
-    { key: 'system', label: 'Sistem', icon: Activity },
-    { key: 'logs', label: 'Loglar', icon: FileText },
+    { key: 'queue', label: tr('nav.queue'), icon: Download, badge: activeJobs.length },
+    { key: 'history', label: tr('nav.history'), icon: History },
+    { key: 'library', label: tr('nav.library'), icon: FolderOpen },
+    { key: 'convert', label: tr('nav.convert'), icon: RefreshCw },
+    { key: 'rules', label: tr('nav.rules'), icon: ListChecks },
+    { key: 'schedule', label: tr('nav.schedule'), icon: Activity },
+    { key: 'import', label: tr('nav.import'), icon: FolderOpen },
+    { key: 'subscriptions', label: tr('nav.subscriptions'), icon: RefreshCw },
+    { key: 'platforms', label: tr('nav.platforms'), icon: ShieldCheck, badge: adapters.filter((a) => a.status === 'degraded').length || undefined },
+    { key: 'settings', label: tr('nav.settings'), icon: Settings },
+    { key: 'system', label: tr('nav.system'), icon: Activity },
+    { key: 'logs', label: tr('nav.logs'), icon: FileText },
   ];
 
   const enterProps = pageProps(reduceMotion);
@@ -790,20 +799,21 @@ export function App() {
             </motion.section>
           ) : (
             <>
+              <Suspense fallback={null}>
               <AnimatePresence mode="wait">
               {page === 'queue' && (
                 <motion.section key="queue" {...enterProps}>
                   <header className="page-header">
                     <div>
-                      <h2 className="page-title">Kuyruk</h2>
-                      <p className="page-sub">Bağlantıyı yapıştır, içeriği gör, biçimini seç. Eklentiden gelenler de burada canlı akar.</p>
+                      <h2 className="page-title">{tr('nav.queue')}</h2>
+                      <p className="page-sub">{tr('queue.help')}</p>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button type="button" className="btn btn-sm" onClick={() => apiRequest('/api/queue/pause', { method: 'POST' }).then(refreshAll)}>
-                        <Pause size={14} /> Tümünü duraklat
+                        <Pause size={14} /> {tr('queue.pauseAll')}
                       </button>
                       <button type="button" className="btn btn-sm" onClick={() => apiRequest('/api/queue/resume', { method: 'POST' }).then(refreshAll)}>
-                        <Play size={14} /> Devam et
+                        <Play size={14} /> {tr('queue.resume')}
                       </button>
                     </div>
                   </header>
@@ -835,10 +845,10 @@ export function App() {
                   {selectedJobIds.length > 0 && page === 'queue' ? (
                     <div className="panel" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
                       <span>{selectedJobIds.length} seçili</span>
-                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('pause')}>Duraklat</button>
-                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('resume')}>Devam</button>
-                      <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleBulkAction('cancel')}>İptal</button>
-                      <button type="button" className="btn btn-sm" onClick={() => setSelectedJobIds([])}>Seçimi temizle</button>
+                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('pause')}>{tr('queue.pause')}</button>
+                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('resume')}>{tr('queue.continue')}</button>
+                      <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleBulkAction('cancel')}>{tr('queue.cancel')}</button>
+                      <button type="button" className="btn btn-sm" onClick={() => setSelectedJobIds([])}>{tr('queue.clear')}</button>
                     </div>
                   ) : null}
 
@@ -875,7 +885,7 @@ export function App() {
                                       type="checkbox"
                                       checked={selectedJobIds.includes(job.id)}
                                       onChange={() => toggleJobSelect(job.id)}
-                                      aria-label="İşi seç"
+                                      aria-label={tr('queue.select')}
                                     />
                                   ) : null}
                                   {done ? <DoneCheck /> : null}
@@ -884,13 +894,13 @@ export function App() {
                                 <div className="job-meta">
                                   <span className="pill">{platformName(job.platform)}</span>
                                   {job.engine ? <span className="pill">{job.engine}</span> : null}
-                                  <span className={`pill ${done ? 'ok' : ''}`}>{STATUS_LABELS[job.status] || job.status}</span>
+                                  <span className={`pill ${done ? 'ok' : ''}`}>{statusLabel(job.status)}</span>
                                   {childProgress[job.id] ? (
                                     <span className="pill">
                                       {childProgress[job.id].done}/{childProgress[job.id].total} öğe
                                     </span>
                                   ) : null}
-                                  {job.parentId ? <span className="pill">Alt iş</span> : null}
+                                  {job.parentId ? <span className="pill">{tr('queue.child')}</span> : null}
                                   <span className="mono-metric"><AnimatedNumber value={done ? 100 : job.progress} suffix="%" /></span>
                                   {done ? null : (
                                     <>
@@ -935,15 +945,15 @@ export function App() {
                                 ) : null}
                                 {job.status === 'paused' ? (
                                   <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'resume')}>
-                                    <Play size={13} /> Devam
+                                    <Play size={13} /> {tr('queue.continue')}
                                   </button>
                                 ) : (
                                   <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'pause')}>
-                                    <Pause size={13} /> Duraklat
+                                    <Pause size={13} /> {tr('queue.pause')}
                                   </button>
                                 )}
                                 <button type="button" className="btn btn-sm btn-danger" onClick={() => handleJobAction(job.id, 'cancel')}>
-                                  <X size={13} /> İptal
+                                  <X size={13} /> {tr('queue.cancel')}
                                 </button>
                               </div>
                               )}
@@ -977,8 +987,8 @@ export function App() {
                 <motion.section key="history" {...enterProps}>
                   <header className="page-header">
                     <div>
-                      <h2 className="page-title">Geçmiş</h2>
-                      <p className="page-sub">Tamamlanan ve başarısız indirmeler. Diskten silinen dosyalar otomatik işaretlenir.</p>
+                      <h2 className="page-title">{tr('nav.history')}</h2>
+                      <p className="page-sub">{tr('history.help')}</p>
                     </div>
                     {jobs.some((j) => j.status === 'failed') ? (
                       <button type="button" className="btn btn-sm" onClick={handleRetryFailed}>
@@ -1002,12 +1012,12 @@ export function App() {
                       <input
                         className="input"
                         style={{ maxWidth: 280 }}
-                        placeholder="Başlık, kanal veya bağlantı ara…"
+                        placeholder={tr('history.search')}
                         value={historySearch}
                         onChange={(e) => setHistorySearch(e.target.value)}
                       />
                       <select className="select" style={{ maxWidth: 170 }} value={historyPlatform} onChange={(e) => setHistoryPlatform(e.target.value)}>
-                        <option value="all">Tüm platformlar</option>
+                        <option value="all">{tr('history.all')}</option>
                         {knownPlatforms.map((p) => (
                           <option key={p} value={p}>{p}</option>
                         ))}
@@ -1018,17 +1028,17 @@ export function App() {
                   {selectedJobIds.length > 0 ? (
                     <div className="panel" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
                       <span>{selectedJobIds.length} seçili</span>
-                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('retry')}>Tekrar dene</button>
-                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('delete')}>Kaydı sil</button>
+                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('retry')}>{tr('action.retry')}</button>
+                      <button type="button" className="btn btn-sm" onClick={() => void handleBulkAction('delete')}>{tr('history.delete')}</button>
                       <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleBulkAction('delete_with_files')}>
                         Dosyayla sil (Çöp)
                       </button>
-                      <button type="button" className="btn btn-sm" onClick={() => setSelectedJobIds([])}>Seçimi temizle</button>
+                      <button type="button" className="btn btn-sm" onClick={() => setSelectedJobIds([])}>{tr('queue.clear')}</button>
                     </div>
                   ) : null}
 
                   {historyJobs.length === 0 ? (
-                    <div className="empty-state">Eşleşen geçmiş kaydı bulunamadı.</div>
+                    <div className="empty-state">{tr('history.empty')}</div>
                   ) : (
                     <motion.div className="job-list" key={`${historyStatus}-${historyPlatform}`}>
                       <AnimatePresence mode="popLayout">
@@ -1065,7 +1075,7 @@ export function App() {
                                   type="checkbox"
                                   checked={selectedJobIds.includes(job.id)}
                                   onChange={() => toggleJobSelect(job.id)}
-                                  aria-label="Geçmiş kaydını seç"
+                                  aria-label={tr('history.select')}
                                 />
                                 <span>{job.title || job.url}</span>
                               </div>
@@ -1074,12 +1084,12 @@ export function App() {
                                 {job.engine ? <span className="pill">Motor: {job.engine}</span> : null}
                                 <span className={`pill ${job.status === 'completed' ? 'ok' : 'err'}`}>
                                   {job.status === 'completed' ? <DoneCheck size={14} /> : null}
-                                  {STATUS_LABELS[job.status] || job.status}
+                                  {statusLabel(job.status)}
                                 </span>
                                 {job.status === 'completed' && job.fileExists === false ? (
-                                  <span className="pill warn">Dosya silinmiş</span>
+                                  <span className="pill warn">{tr('history.missing')}</span>
                                 ) : null}
-                                {job.watermarkWarning ? <span className="pill warn">Filigranlı</span> : null}
+                                {job.watermarkWarning ? <span className="pill warn">{tr('history.mark')}</span> : null}
                                 {job.totalBytes ? <span className="mono-metric">{formatBytes(job.totalBytes)}</span> : null}
                                 <span className="mono-metric">
                                   {new Date(job.completedAt || job.updatedAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
@@ -1103,7 +1113,7 @@ export function App() {
                               <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'retry')}>
                                 <RotateCcw size={13} /> Tekrar indir
                               </button>
-                              <button type="button" className="btn btn-sm" onClick={() => handleDeleteJob(job.id)} aria-label="Kaydı sil">
+                              <button type="button" className="btn btn-sm" onClick={() => handleDeleteJob(job.id)} aria-label={tr('history.delete')}>
                                 <Trash2 size={13} />
                               </button>
                             </div>
@@ -1189,7 +1199,7 @@ export function App() {
                 <motion.section key="platforms" {...enterProps}>
                   <header className="page-header">
                     <div>
-                      <h2 className="page-title">Platformlar</h2>
+                      <h2 className="page-title">{tr('nav.platforms')}</h2>
                       <p className="page-sub">Günlük metadata sağlık matrisi, site adaptör uyarıları ve oturum izinleri.</p>
                     </div>
                     <button type="button" className="btn btn-primary" disabled={busyHealthProbe} onClick={handleRunHealthProbe}>
@@ -1197,15 +1207,15 @@ export function App() {
                     </button>
                   </header>
 
-                  <h3 className="section-heading">Platform sağlık durumu</h3>
+                  <h3 className="section-heading">{tr('platform.health')}</h3>
                   <div className="panel" style={{ padding: 0, overflow: 'hidden' }}>
                     <table className="table">
                       <thead>
                         <tr>
                           <th>Platform</th>
-                          <th>Durum</th>
-                          <th>Gecikme</th>
-                          <th>Ayrıntı</th>
+                          <th>{tr('platform.status')}</th>
+                          <th>{tr('platform.latency')}</th>
+                          <th>{tr('platform.detail')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1233,7 +1243,7 @@ export function App() {
                     </table>
                   </div>
 
-                  <h3 className="section-heading">Site çerez ve oturum izinleri</h3>
+                  <h3 className="section-heading">{tr('platform.permissions')}</h3>
                   <div className="panel">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                       <span style={{ color: 'var(--muted)', fontSize: 13 }}>
@@ -1246,14 +1256,14 @@ export function App() {
                       ) : null}
                     </div>
                     {permissions.length === 0 ? (
-                      <div className="empty-state">Kalıcı oturum izni tanımlı site yok.</div>
+                      <div className="empty-state">{tr('platform.none')}</div>
                     ) : (
                       <table className="table">
                         <thead>
                           <tr>
-                            <th>Alan adı</th>
-                            <th>Politika</th>
-                            <th>İşlem</th>
+                            <th>{tr('platform.domain')}</th>
+                            <th>{tr('platform.policy')}</th>
+                            <th>{tr('platform.action')}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1273,16 +1283,16 @@ export function App() {
                     )}
                   </div>
 
-                  <h3 className="section-heading">Site adaptör uyarıları</h3>
+                  <h3 className="section-heading">{tr('platform.warnings')}</h3>
                   <div className="panel">
                     {adapters.length === 0 ? (
-                      <div style={{ color: 'var(--muted)', fontSize: 13 }}>Tüm site adaptörleri normal çalışıyor.</div>
+                      <div style={{ color: 'var(--muted)', fontSize: 13 }}>{tr('platform.ok')}</div>
                     ) : (
                       <table className="table">
                         <thead>
                           <tr>
                             <th>Site</th>
-                            <th>Durum</th>
+                            <th>{tr('platform.status')}</th>
                             <th>Not</th>
                           </tr>
                         </thead>
@@ -1305,17 +1315,26 @@ export function App() {
                 <motion.section key="settings" {...enterProps}>
                   <header className="page-header">
                     <div>
-                      <h2 className="page-title">Ayarlar</h2>
-                      <p className="page-sub">Klasör düzeni, kuyruk sınırları, eklenti eşleştirme ve YouTube SponsorBlock tercihleri.</p>
+                      <h2 className="page-title">{tr('nav.settings')}</h2>
+                      <p className="page-sub">{tr('settings.help')}</p>
                     </div>
                     <button type="button" className="btn btn-primary" disabled={savingSettings} onClick={handleSaveSettings}>
-                      {savingSettings ? 'Kaydediliyor…' : 'Değişiklikleri kaydet'}
+                      {savingSettings ? tr('settings.saving') : tr('settings.save')}
                     </button>
                   </header>
 
                   <div className="panel form-grid">
                     <div className="field full">
-                      <label htmlFor="dl-dir">İndirme klasörü</label>
+                      <label htmlFor="language">{tr('settings.language')}</label>
+                      <select className="input" id="language" value={settings.language ?? 'auto'}
+                        onChange={(e) => setSettings({ ...settings, language: e.target.value as UserSettings['language'] })}>
+                        <option value="auto">{tr('settings.auto')}</option>
+                        <option value="tr">Türkçe</option>
+                        <option value="en">English</option>
+                      </select>
+                    </div>
+                    <div className="field full">
+                      <label htmlFor="dl-dir">{tr('settings.folder')}</label>
                       <input
                         id="dl-dir"
                         className="input mono"
@@ -1324,7 +1343,7 @@ export function App() {
                       />
                     </div>
                     <div className="field full">
-                      <label htmlFor="fn-tmpl">Dosya düzeni şablonu</label>
+                      <label htmlFor="fn-tmpl">{tr('settings.template')}</label>
                       <input
                         id="fn-tmpl"
                         className="input mono"
@@ -1656,7 +1675,7 @@ export function App() {
                         onChange={(v) => setSettings({ ...settings, appUpdates: v })}
                         options={[
                           { value: 'notify', label: 'Bildir' },
-                          { value: 'auto', label: 'Otomatik' },
+                          { value: 'auto', label: tr('settings.auto') },
                           { value: 'off', label: 'Kapalı' },
                         ]}
                       />
@@ -1669,7 +1688,7 @@ export function App() {
                         value={settings.engineUpdates ?? 'auto'}
                         onChange={(v) => setSettings({ ...settings, engineUpdates: v })}
                         options={[
-                          { value: 'auto', label: 'Otomatik' },
+                          { value: 'auto', label: tr('settings.auto') },
                           { value: 'notify', label: 'Bildir' },
                           { value: 'off', label: 'Kapalı' },
                         ]}
@@ -1757,7 +1776,7 @@ export function App() {
                       <thead>
                         <tr>
                           <th>Motor</th>
-                          <th>Durum</th>
+                          <th>{tr('platform.status')}</th>
                           <th>Sürüm</th>
                         </tr>
                       </thead>
@@ -1877,17 +1896,18 @@ export function App() {
                 <motion.section key="logs" {...enterProps}>
                   <header className="page-header">
                     <div>
-                      <h2 className="page-title">Loglar</h2>
+                      <h2 className="page-title">{tr('nav.logs')}</h2>
                       <p className="page-sub">Dönen servis logları. Çerezler ve erişim belirteçleri otomatik sansürlenir.</p>
                     </div>
                     <button type="button" className="btn" onClick={refreshLogs}>
                       <RefreshCw size={14} /> Yenile
                     </button>
                   </header>
-                  <div className="log-box">{logs.length > 0 ? logs.join('\n') : 'Henüz log kaydı yok.'}</div>
+                  <div className="log-box">{logs.length > 0 ? logs.join('\n') : tr('logs.empty')}</div>
                 </motion.section>
               )}
               </AnimatePresence>
+              </Suspense>
             </>
           )}
         </main>

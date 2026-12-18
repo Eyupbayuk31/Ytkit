@@ -207,3 +207,23 @@ def test_tray_tooltip_formatting():
     assert format_tray_tooltip(1, 512 * 1024) == "SaveKit: 1 iniyor · 512 KB/sn"
     assert format_tray_tooltip(2, 0.0, paused=True) == "SaveKit: duraklatıldı (2 iş)"
     assert SimpleNamespace(ok=True).ok
+
+
+def test_legacy_task_query_cache(monkeypatch):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command[1])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(autostart.sys, "platform", "win32")
+    monkeypatch.setattr(autostart.subprocess, "run", run)
+    autostart._query_legacy_task.cache_clear()
+    try:
+        assert autostart._query_legacy_task()
+        assert autostart._query_legacy_task()
+        autostart._delete_legacy_task()
+        assert autostart._query_legacy_task()
+        assert calls == ["/Query", "/Delete", "/Query"]
+    finally:
+        autostart._query_legacy_task.cache_clear()

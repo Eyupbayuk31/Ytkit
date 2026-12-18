@@ -144,3 +144,32 @@ def test_backup_restore_maintenance_and_token_rotation(tmp_path: Path, monkeypat
         assert new_tok != cfg.token or len(new_tok) > 20
         assert client.get("/api/settings", headers=headers).status_code == 401
         assert client.get("/api/settings", headers={"X-SaveKit-Token": new_tok}).status_code == 200
+
+
+def test_hook_origin_and_backup_boundary(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SAVEKIT_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("SAVEKIT_SKIP_OS_TASKS", "1")
+    cfg = ServiceConfig(data_dir=tmp_path)
+    app = create_app(cfg)
+    auth = {"X-SaveKit-Token": cfg.token}
+    panel = {**auth, "Origin": f"http://127.0.0.1:{cfg.port}"}
+    extension = {**auth, "Origin": "chrome-extension://" + "a" * 32}
+    safe = {"hooks": {"onCompleteProgram": r"C:\Tools\notify.exe"}}
+    with TestClient(app) as client:
+        for method, path in [("PATCH", "/api/settings"), ("PUT", "/api/settings"), ("POST", "/api/settings/import")]:
+            assert client.request(method, path, headers=extension, json=safe).status_code == 403
+            assert client.request(method, path, headers=auth, json=safe).status_code == 403
+        for name in ["CMD.exe", "powershell.exe", "pwsh.exe", "run.bat", "run.cmd", "run.ps1"]:
+            data = {"hooks": {"onCompleteProgram": "C:\\Tools\\" + name}}
+            assert client.patch("/api/settings", headers=panel, json=data).status_code == 422
+        assert client.patch("/api/settings", headers=panel, json=safe).status_code == 200
+        data = {"hooks": {"onCompleteArgs": ["{title}"]}}
+        assert client.patch("/api/settings", headers=extension, json=data).status_code == 403
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("settings.json", json.dumps({"hooks": {"onCompleteProgram": "cmd.exe"}}))
+        for mode in ["merge", "overwrite"]:
+            result = client.post(f"/api/restore?dryRun=false&mode={mode}", headers=auth,
+                                 files={"file": ("backup.zip", buf.getvalue())})
+            assert result.status_code == 200
+            assert app.state.db.get_settings().hooks.onCompleteProgram == safe["hooks"]["onCompleteProgram"]

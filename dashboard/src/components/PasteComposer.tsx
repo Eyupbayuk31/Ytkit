@@ -1,3 +1,4 @@
+import { resolveLocale, t, type TranslationKey } from '../i18n';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { AlertTriangle, Download, Link2, Loader2, Lock, X } from 'lucide-react';
@@ -93,6 +94,8 @@ function extractUrlsFromText(raw: string): string[] {
 }
 
 export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function PasteComposer({ settings, onQueued, toast, pendingUrl, onPendingConsumed, focusSignal }, ref) {
+  const locale = resolveLocale(settings?.language);
+  const tr = (key: TranslationKey) => t(key, locale);
   const reduceMotion = useReducedMotion();
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -421,7 +424,7 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
           className="composer-input"
           type="url"
           inputMode="url"
-          placeholder="Bağlantı yapıştır: YouTube, TikTok, Instagram, X, SoundCloud…"
+          placeholder={tr('composer.placeholder')}
           value={url}
           onChange={(e) => {
             setUrl(e.target.value);
@@ -454,20 +457,20 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
           onKeyDown={(e) => {
             if (e.key === 'Escape') reset();
           }}
-          aria-label="İndirilecek bağlantı"
+          aria-label={tr('composer.url')}
         />
         {url ? (
-          <button type="button" className="icon-btn" aria-label="Temizle" onClick={reset}>
+          <button type="button" className="icon-btn" aria-label={tr('composer.clear')} onClick={reset}>
             <X size={15} />
           </button>
         ) : (
           <span className="composer-hint" aria-hidden="true">
-            <Kbd>/</Kbd> odaklan · her yerde <Kbd>Ctrl</Kbd>+<Kbd>V</Kbd>
+            <Kbd>/</Kbd> {tr('composer.focus')} <Kbd>Ctrl</Kbd>+<Kbd>V</Kbd>
           </span>
         )}
         {phase !== 'ready' ? (
           <button className="btn btn-primary" type="submit" disabled={!url.trim() || phase === 'loading'}>
-            {phase === 'loading' ? 'İnceleniyor…' : 'İncele'}
+            {phase === 'loading' ? tr('composer.loading') : tr('composer.inspect')}
           </button>
         ) : null}
       </form>
@@ -482,9 +485,9 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn btn-sm" onClick={reset}>Vazgeç</button>
+              <button type="button" className="btn btn-sm" onClick={reset}>{tr('action.cancel')}</button>
               <button type="button" className="btn btn-sm btn-primary" disabled={submitting} onClick={() => void submitBatch()}>
-                {submitting ? 'Ekleniyor…' : `Tümünü indir (${batchUrls.length})`}
+                {submitting ? tr('composer.adding') : `Tümünü indir (${batchUrls.length})`}
               </button>
             </div>
           </div>
@@ -532,7 +535,7 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
           <motion.div key="error" className="composer-body composer-error" {...fade} transition={{ duration: 0.2, ease: EASE_OUT }}>
             <AlertTriangle size={16} strokeWidth={1.75} />
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontWeight: 600 }}>Bağlantı incelenemedi</div>
+              <div style={{ fontWeight: 600 }}>{tr('composer.failed')}</div>
               <div className="composer-error-text">{error}</div>
             </div>
             {isHttpUrl(url) ? (
@@ -559,7 +562,7 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
                   <span className="pill">{info.platform}</span>
                   <span className="pill">Motor: {info.engine}</span>
                   {multiItems ? <span className="pill">{info.items.length} öğe</span> : null}
-                  {info.watermarkWarning ? <span className="pill warn">Filigranlı</span> : null}
+                  {info.watermarkWarning ? <span className="pill warn">{tr('history.mark')}</span> : null}
                 </div>
               </div>
             </div>
@@ -735,7 +738,7 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
 
                 {tab === 'thumbnail' && (
                   <>
-                    <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                    <p className="muted">
                       {info.thumbnails.length} kapak bulundu; en yüksek çözünürlüklüsü indirilir.
                     </p>
                     <OptionRow label="Kırpma">
@@ -804,7 +807,7 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
 
             <div className="composer-foot">
               <div className="composer-summary">
-                <span className="muted">Seçim</span>
+                <span className="muted">{tr('composer.selection')}</span>
                 <strong>{summary}</strong>
                 {blocker ? <span className="field-error">{blocker}</span> : null}
               </div>
@@ -813,7 +816,7 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
                   Vazgeç
                 </button>
                 <button type="button" className="btn btn-primary" disabled={submitting || Boolean(blocker)} onClick={() => void submit()}>
-                  <Download size={15} /> {submitting ? 'Ekleniyor…' : 'İndir'}
+                  <Download size={15} /> {submitting ? tr('composer.adding') : tr('action.download')}
                 </button>
               </div>
             </div>
