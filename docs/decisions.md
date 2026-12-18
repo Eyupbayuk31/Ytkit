@@ -175,3 +175,8 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 ## ADR-033: Canlı Yayın Kaydı ve Düzgün Sonlandırma (F20)
 - **Canlı yayın meta verisi & seçenekleri:** `MediaInfoResponse` `liveStatus` (`none|is_live|is_upcoming|post_live|was_live`) ve `releaseTimestamp` döner; `DownloadOptions(mode="live")` DVR (`liveFromStart`), planlı yayın bekleme (`waitForStart`), azami süre (`maxDurationSec`) ve dakikalık bölme (`splitEveryMin`) seçeneklerini `hls_use_mpegts=True` ile uygular.
 - **Düzgün durdurma:** `POST /api/jobs/{job_id}/stop-recording` canlı kaydı iptal etmek yerine `stop_recording_ev` işaretler ve diske yazılmış `.ts`/`.mp4` kaydını `completed` olarak sonlandırıp kütüphaneye dizinler.
+
+## ADR-034: Yerel CLI, Loopback Kancaları, Tam Yedekleme/Bakım ve Token Yenileme (F22/F23)
+- **CLI (`savekit`):** `cli.py` yalnızca `127.0.0.1` üzerindeki çalışan servise `config.json` token'ıyla bağlanır (`add`, `list`, `pause`, `resume`, `cancel`, `import`, `status`).
+- **Tamamlanma kancaları (`hooks.py`):** Webhook'lar ters-SSRF kuralıyla **yalnızca `127.0.0.1`/`localhost`** adreslerine izin verir; program kancası yer tutucuları ayrı `argv` öğelerine yerleştirerek `shell=False` ve 60 sn zaman aşımıyla çalıştırır.
+- **Yedekleme & Bakım (`maintenance.py`):** `GET /api/backup` token ve çerezleri kesinlikle dışarıda bırakır; `POST /api/maintenance/run` yetim `.part`/`.ytdl` dosyalarını (>7 gün) temizler ve SQLite `VACUUM` + `PRAGMA optimize` uygular. `POST /api/security/rotate-token` ana belirteci güvenli biçimde yeniler.

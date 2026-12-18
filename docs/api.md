@@ -344,6 +344,18 @@ Yalnızca `download` kapsamlı yeni bir yerel API anahtarı oluşturur (`{ "name
 ### `DELETE /api/tokens/{token_id}`
 Yerel API anahtarını iptal eder (`revokedAt` atanır); iptal edilen anahtarlar `401` alır.
 
+### `GET /api/backup`
+Ayarlar, abonelikler, site izinleri ve isteğe bağlı (`?includeJobs=true`) iş/kütüphane kayıtlarını token ve çerez içermeden ZIP olarak dışa aktarır.
+
+### `POST /api/restore`
+SaveKit yedek ZIP dosyasını doğrular (`?dryRun=true&mode=merge|overwrite`) veya geri yükler.
+
+### `POST /api/maintenance/run`
+Geçmiş saklama süresi temizliği, 7 günden eski yetim `.part`/`.ytdl` temizliği, hız örneği budama ve `PRAGMA optimize` + `VACUUM` çalıştırır.
+
+### `POST /api/security/rotate-token`
+Ana yerel erişim belirtecini yeniler ve yeni belirteci döner (`security.token_rotated` olayı yayınlanır).
+
 ---
 
 ## 7. WebSocket Protokolü (`WS /ws`)

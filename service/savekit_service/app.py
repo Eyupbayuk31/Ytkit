@@ -50,9 +50,11 @@ from .engines.ffmpeg_manager import FFmpegManager
 from .engines.router import EngineRouter
 from .engines.runtime_manager import EngineRuntimeManager
 from .engines.ytdlp_engine import AuthRequiredError
+from .hooks import dispatch_job_hooks, validate_loopback_webhook_url
 from .jobs import JobManager, JobStateError
 from .library import LibraryManager, read_audio_tags, write_audio_tags
 from .logging_setup import redact_sensitive_text, setup_logging
+from .maintenance import build_backup_zip, restore_backup_zip, run_maintenance
 from . import onboarding as onboarding_mod
 from .onboarding import OnboardingState
 from .notifications import DownloadNotifier, ensure_icon, register_app_identity
@@ -338,6 +340,14 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         is_panel_focused=lambda: bool(focused_panels),
     )
     library = LibraryManager(db=db, ffmpeg=ffmpeg, ws=ws_manager, thumbs_dir=svc_config.data_dir / "thumbs")
+
+    def _on_job_completed(job_rec: dict[str, Any]) -> None:
+        library.index_job(job_rec)
+        dispatch_job_hooks("job.completed", job_rec, db.get_settings().hooks)
+
+    def _on_job_failed(job_rec: dict[str, Any]) -> None:
+        dispatch_job_hooks("job.failed", job_rec, db.get_settings().hooks)
+
     jobs = JobManager(
         config=svc_config,
         db=db,
@@ -348,7 +358,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         auto_updater=updater.quick_auto_update_for_retry,
         notifier=notifier,
         is_updating=lambda: updater.is_updating,
-        on_job_completed=library.index_job,
+        on_job_completed=_on_job_completed,
+        on_job_failed=_on_job_failed,
     )
     updater._on_update_finished = jobs._dispatch
 
@@ -1168,11 +1179,20 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         merged = merge_settings_patch(prev, patch)
         try:
             validated = UserSettings.model_validate(merged)
+            if validated.hooks.onCompleteWebhookUrl:
+                validate_loopback_webhook_url(validated.hooks.onCompleteWebhookUrl)
+            if validated.hooks.onFailedWebhookUrl:
+                validate_loopback_webhook_url(validated.hooks.onFailedWebhookUrl)
         except ValidationError as exc:
             summary, fields = format_settings_validation_errors(exc)
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={"detail": summary, "fields": fields},
+            )
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                content={"detail": str(exc), "fields": {"hooks": str(exc)}},
             )
         saved = db.save_settings(validated)
         autostart_msg = None
@@ -1222,11 +1242,20 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         merged = merge_settings_patch(prev, sanitized)
         try:
             validated = UserSettings.model_validate(merged)
+            if validated.hooks.onCompleteWebhookUrl:
+                validate_loopback_webhook_url(validated.hooks.onCompleteWebhookUrl)
+            if validated.hooks.onFailedWebhookUrl:
+                validate_loopback_webhook_url(validated.hooks.onFailedWebhookUrl)
         except ValidationError as exc:
             summary, fields = format_settings_validation_errors(exc)
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={"detail": summary, "fields": fields},
+            )
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                content={"detail": str(exc), "fields": {"hooks": str(exc)}},
             )
         new_dump = validated.model_dump()
         diff: dict[str, dict[str, Any]] = {}
@@ -2080,6 +2109,49 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         if not db.revoke_api_token(token_id):
             raise HTTPException(status_code=404, detail="API anahtarı bulunamadı veya zaten iptal edilmiş.")
         return {"revoked": True, "id": token_id}
+
+    # ── F23: Full Backup/Restore, Maintenance & Master Token Rotation ──────
+
+    @app.get("/api/backup")
+    async def get_full_backup(
+        include_jobs: bool = Query(default=True, alias="includeJobs"),
+        _: str = Depends(require_token),
+    ) -> Response:
+        blob = await asyncio.to_thread(build_backup_zip, db, include_jobs=include_jobs)
+        return Response(
+            content=blob,
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="savekit-backup.zip"'},
+        )
+
+    @app.post("/api/restore")
+    async def post_restore_backup(
+        file: UploadFile = File(...),
+        mode: str = Query(default="merge", pattern="^(merge|overwrite)$"),
+        dry_run: bool = Query(default=True, alias="dryRun"),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        raw = await file.read()
+        if len(raw) > 25 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Yedek dosyası en fazla 25 MB olabilir.")
+        try:
+            res = await asyncio.to_thread(restore_backup_zip, db, raw, mode=mode, dry_run=dry_run)
+            if not dry_run:
+                ws_manager.broadcast_threadsafe({"type": "settings.updated", "settings": db.get_settings().model_dump()})
+            return res
+        except (ValueError, ValidationError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/maintenance/run")
+    async def post_maintenance_run(_: str = Depends(require_token)) -> dict[str, Any]:
+        root = Path(db.get_settings().downloadDir)
+        return await asyncio.to_thread(run_maintenance, db, svc_config, root)
+
+    @app.post("/api/security/rotate-token")
+    async def post_rotate_token(_: str = Depends(require_token)) -> dict[str, Any]:
+        new_token = svc_config.rotate_token()
+        await ws_manager.broadcast({"type": "security.token_rotated"})
+        return {"token": new_token, "rotated": True}
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:

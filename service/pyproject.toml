@@ -23,6 +23,9 @@ dependencies = [
     "python-multipart>=0.0.9",
 ]
 
+[project.scripts]
+savekit = "savekit_service.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "httpx2>=2.0",

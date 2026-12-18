@@ -153,6 +153,13 @@ class DownloadRule(BaseModel):
     action: RuleAction = Field(default_factory=RuleAction)
 
 
+class HooksSettings(BaseModel):
+    onCompleteWebhookUrl: str | None = None
+    onFailedWebhookUrl: str | None = None
+    onCompleteProgram: str | None = None
+    onCompleteArgs: list[str] = Field(default_factory=list)
+
+
 class UserSettings(BaseModel):
     settingsVersion: int = Field(default=CURRENT_SETTINGS_VERSION, ge=1)
     downloadDir: str = Field(default_factory=lambda: str(default_download_dir()))
@@ -177,6 +184,8 @@ class UserSettings(BaseModel):
     skipAutoUpdateOnMetered: bool = True
     storageQuotaGb: float | None = Field(default=None, ge=0.0)
     autoCleanupDays: int | None = Field(default=None, ge=1, le=3650)
+    historyRetentionDays: int | None = Field(default=None, ge=1, le=3650)
+    hooks: HooksSettings = Field(default_factory=HooksSettings)
     hwaccel: Literal["auto", "off"] = "off"
     customRecipes: list[dict[str, Any]] = Field(default_factory=list)
     experimentalTranscription: bool = False
