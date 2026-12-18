@@ -47,8 +47,16 @@ class GalleryDlEngine:
 
     name = "gallery-dl"
 
+    def __init__(self, python_resolver: Callable[[], Path | None] | None = None) -> None:
+        self._python_resolver = python_resolver
+
     def _base_cmd(self, cookiefile: Path | None = None) -> list[str]:
-        cmd = [sys.executable, "-m", "gallery_dl", "--no-colors"]
+        py = self._python_resolver() if self._python_resolver is not None else None
+        if py is None:
+            if getattr(sys, "frozen", False):
+                raise EngineError("gallery-dl için izole Python motor çalışma zamanı henüz kurulu değil.")
+            py = Path(sys.executable)
+        cmd = [str(py), "-m", "gallery_dl", "--no-colors"]
         if cookiefile and cookiefile.exists():
             cmd += ["--cookies", str(cookiefile)]
         return cmd

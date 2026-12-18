@@ -5,24 +5,18 @@ import json
 import logging
 import shutil
 import subprocess
-import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import ServiceConfig
 from .engines.ffmpeg_manager import FFmpegManager
+from .engines.runtime_manager import BASE_ENGINE_PACKAGES, EngineRuntimeManager
+from .engines.worker_client import WorkerClient
 from .ws import ConnectionManager
 
 logger = logging.getLogger("savekit.updater")
-
-ENGINE_PACKAGES = [
-    "yt-dlp[default,curl-cffi]",
-    "yt-dlp-ejs",
-    "deno",
-    "gallery-dl",
-]
 
 TRACKED_DIST_NAMES = ["yt-dlp", "yt-dlp-ejs", "curl-cffi", "deno", "gallery-dl"]
 
@@ -32,7 +26,7 @@ def _utc_iso() -> str:
 
 
 class EngineUpdater:
-    """Self-updater for isolated engines with pre-update backup, smoke test, and rollback."""
+    """Self-updater for isolated engines (via EngineRuntimeManager) with backup, worker smoke test, and rollback (F28.3)."""
 
     def __init__(
         self,
@@ -40,14 +34,30 @@ class EngineUpdater:
         config: ServiceConfig,
         ffmpeg: FFmpegManager,
         ws: ConnectionManager,
+        runtime: EngineRuntimeManager | None = None,
+        get_channel: Callable[[], str] = lambda: "stable",
+        on_update_finished: Callable[[], None] | None = None,
     ) -> None:
         self.config = config
         self.ffmpeg = ffmpeg
         self.ws = ws
+        self.runtime = runtime or EngineRuntimeManager(config.engines_dir)
+        self._get_channel = get_channel
+        self._on_update_finished = on_update_finished
         self.state_file = config.data_dir / "updater_state.json"
         self._lock = threading.Lock()
         self._running = False
+        self._idle_event = threading.Event()
+        self._idle_event.set()
         self._last_result: dict[str, Any] = self._load_state()
+
+    @property
+    def is_updating(self) -> bool:
+        return self._running
+
+    def wait_if_updating(self, timeout: float = 240.0) -> bool:
+        """Block up to timeout seconds while an engine update is running. Returns True when idle."""
+        return self._idle_event.wait(timeout=timeout)
 
     def _load_state(self) -> dict[str, Any]:
         if self.state_file.exists():
@@ -70,16 +80,23 @@ class EngineUpdater:
         return {
             **self._last_result,
             "running": self._running,
+            "runtimePython": str(self.runtime.resolve_python()) if self.runtime.resolve_python() else None,
             "versions": self.snapshot_versions(),
         }
 
     def snapshot_versions(self) -> dict[str, str | None]:
         versions: dict[str, str | None] = {}
-        for name in TRACKED_DIST_NAMES:
-            try:
-                versions[name] = importlib.metadata.version(name)
-            except importlib.metadata.PackageNotFoundError:
-                versions[name] = None
+        worker = WorkerClient(self.runtime, ffmpeg_location=self.ffmpeg.location_for_ytdlp())
+        ok, info = worker.selftest(timeout=15.0)
+        if ok and isinstance(info.get("versions"), dict):
+            for name in TRACKED_DIST_NAMES:
+                versions[name] = info["versions"].get(name)
+        else:
+            for name in TRACKED_DIST_NAMES:
+                try:
+                    versions[name] = importlib.metadata.version(name)
+                except importlib.metadata.PackageNotFoundError:
+                    versions[name] = None
         versions["ffmpeg"] = self.ffmpeg.get_version()
         return versions
 
@@ -88,7 +105,6 @@ class EngineUpdater:
         backup_dir = self.config.backups_dir / f"backup_{stamp}"
         backup_dir.mkdir(parents=True, exist_ok=True)
 
-        # Save pinned versions so pip can rollback cleanly
         versions = self.snapshot_versions()
         pinned_lines = [
             f"{name}=={ver}"
@@ -97,12 +113,10 @@ class EngineUpdater:
         ]
         (backup_dir / "pinned_engines.txt").write_text("\n".join(pinned_lines) + "\n", encoding="utf-8")
 
-        # Backup portable ffmpeg binaries if present
         if self.ffmpeg.bin_dir.exists():
             ff_bak = backup_dir / "ffmpeg_bin"
             shutil.copytree(self.ffmpeg.bin_dir, ff_bak, dirs_exist_ok=True)
 
-        # Retain only last 5 backups
         existing = sorted(self.config.backups_dir.glob("backup_*"))
         for old in existing[:-5]:
             shutil.rmtree(old, ignore_errors=True)
@@ -110,20 +124,10 @@ class EngineUpdater:
         return backup_dir
 
     def run_smoke_test(self) -> tuple[bool, str | None]:
-        code = (
-            "import yt_dlp, gallery_dl, curl_cffi; "
-            "assert hasattr(yt_dlp, 'YoutubeDL'); "
-            "print(yt_dlp.version.__version__)"
-        )
-        proc = subprocess.run(
-            [sys.executable, "-c", code],
-            capture_output=True,
-            text=True,
-            timeout=25,
-            check=False,
-        )
-        if proc.returncode != 0:
-            return False, (proc.stderr or proc.stdout or "Python motor smoke testi başarısız.")[-300:]
+        worker = WorkerClient(self.runtime, ffmpeg_location=self.ffmpeg.location_for_ytdlp())
+        ok, info = worker.selftest(timeout=25.0)
+        if not ok:
+            return False, str(info.get("error") or "Motor işçisi smoke testi başarısız.")[-300:]
 
         ff = self.ffmpeg.ffmpeg_path()
         if ff and ff.exists():
@@ -136,10 +140,11 @@ class EngineUpdater:
     def rollback(self, backup_dir: Path) -> bool:
         logger.warning("Rolling back engines from backup %s", backup_dir)
         ok = True
+        py = self.runtime.resolve_python()
         pinned = backup_dir / "pinned_engines.txt"
-        if pinned.exists() and pinned.read_text(encoding="utf-8").strip():
+        if py is not None and pinned.exists() and pinned.read_text(encoding="utf-8").strip():
             proc = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--quiet", "--pre", "-r", str(pinned)],
+                [str(py), "-m", "pip", "install", "--quiet", "--no-warn-script-location", "-r", str(pinned)],
                 capture_output=True,
                 text=True,
                 timeout=180,
@@ -157,28 +162,53 @@ class EngineUpdater:
                     shutil.copy2(item, self.ffmpeg.bin_dir / item.name)
         return ok
 
-    def update_engines(self, *, include_ffmpeg: bool = False) -> dict[str, Any]:
+    def update_engines(self, *, include_ffmpeg: bool = False, channel: str | None = None) -> dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             return {"ok": False, "skipped": True, "message": "Güncelleme zaten çalışıyor."}
 
         self._running = True
+        self._idle_event.clear()
         self.ws.broadcast_threadsafe({"type": "update.status", "status": "running", "includeFfmpeg": include_ffmpeg})
         backup_dir = self.create_backup()
 
         try:
-            cmd = [
-                sys.executable,
+            py = self.runtime.resolve_python()
+            if py is None:
+                py = self.runtime.ensure_installed(channel=channel or self._get_channel())
+
+            effective_channel = (channel or self._get_channel() or "stable").lower()
+
+            # 1) Update non-yt-dlp engines strictly on stable (never pass --pre to deno/gallery-dl)
+            cmd_base = [
+                str(py),
                 "-m",
                 "pip",
                 "install",
                 "--upgrade",
-                "--pre",
                 "--quiet",
-                *ENGINE_PACKAGES,
+                "--no-warn-script-location",
+                *BASE_ENGINE_PACKAGES,
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False)
-            if proc.returncode != 0:
-                raise RuntimeError((proc.stderr or proc.stdout or "pip güncellemesi başarısız")[-300:])
+            proc_base = subprocess.run(cmd_base, capture_output=True, text=True, timeout=240, check=False)
+            if proc_base.returncode != 0:
+                raise RuntimeError((proc_base.stderr or proc_base.stdout or "Motor paket güncellemesi başarısız")[-300:])
+
+            # 2) Update yt-dlp (use --pre ONLY when channel == 'nightly')
+            cmd_yt = [
+                str(py),
+                "-m",
+                "pip",
+                "install",
+                "--upgrade",
+                "--quiet",
+                "--no-warn-script-location",
+            ]
+            if effective_channel == "nightly":
+                cmd_yt.append("--pre")
+            cmd_yt.append("yt-dlp[default,curl-cffi]")
+            proc_yt = subprocess.run(cmd_yt, capture_output=True, text=True, timeout=240, check=False)
+            if proc_yt.returncode != 0:
+                raise RuntimeError((proc_yt.stderr or proc_yt.stdout or "yt-dlp güncellemesi başarısız")[-300:])
 
             if include_ffmpeg:
                 self.ffmpeg.ensure_installed(force=True)
@@ -228,7 +258,13 @@ class EngineUpdater:
             return {"ok": False, "rolledBack": True, "error": str(exc)}
         finally:
             self._running = False
+            self._idle_event.set()
             self._lock.release()
+            if self._on_update_finished is not None:
+                try:
+                    self._on_update_finished()
+                except Exception:
+                    pass
 
     def quick_auto_update_for_retry(self) -> bool:
         """Called by JobManager on extractor/signature errors to update and allow 1 retry."""

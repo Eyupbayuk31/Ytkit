@@ -93,6 +93,7 @@ class JobManager:
         auto_updater: Callable[[], bool] | None = None,
         notifier: DownloadNotifier | None = None,
         clock: Callable[[], float] = time.time,
+        is_updating: Callable[[], bool] | None = None,
     ) -> None:
         self.notifier = notifier
         self.config = config
@@ -103,6 +104,7 @@ class JobManager:
         self.cookie_resolver = cookie_resolver
         self.auto_updater = auto_updater
         self._clock = clock
+        self._is_updating = is_updating or (lambda: False)
 
         settings = db.get_settings()
         self._executor = ThreadPoolExecutor(
@@ -357,6 +359,13 @@ class JobManager:
         now = self._clock()
         with self._lock:
             if self._shutdown or self._global_paused or self._schedule_paused:
+                return
+            if self._is_updating():
+                for entry in self._pending.values():
+                    if not entry.pause_ev.is_set() and entry.scheduled_at_epoch is None:
+                        self.db.update_job(entry.job_id, stage="waiting_update")
+                next_wake = 2.0
+                self._schedule_wake(next_wake)
                 return
             max_workers = self._effective_max_workers()
             if len(self._running) >= max_workers:

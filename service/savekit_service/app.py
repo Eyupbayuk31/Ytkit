@@ -5,7 +5,6 @@ import importlib.metadata
 import json
 import logging
 import os
-import shutil
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -31,6 +30,7 @@ from .cookies import EphemeralCookieVault
 from .db import Database
 from .engines.ffmpeg_manager import FFmpegManager
 from .engines.router import EngineRouter
+from .engines.runtime_manager import EngineRuntimeManager
 from .engines.ytdlp_engine import AuthRequiredError
 from .jobs import JobManager, JobStateError
 from .logging_setup import setup_logging
@@ -70,22 +70,33 @@ def _pkg_status(pkg_name: str) -> dict[str, Any]:
         return {"installed": False, "version": None}
 
 
-def detect_engines(config: ServiceConfig, ffmpeg: FFmpegManager | None = None) -> dict[str, Any]:
+def detect_engines(
+    config: ServiceConfig,
+    ffmpeg: FFmpegManager | None = None,
+    runtime: EngineRuntimeManager | None = None,
+) -> dict[str, Any]:
     fm = ffmpeg or FFmpegManager(config.engines_dir)
+    rt = runtime or EngineRuntimeManager(config.engines_dir)
     ffmpeg_path = fm.ffmpeg_path()
-    deno_local = config.engines_dir / "deno" / "deno.exe"
+    js_runtime = rt.probe_js_runtime()
     deno_pkg = _pkg_status("deno")
-    deno_path = str(deno_local) if deno_local.exists() else shutil.which("deno")
+    py_path = rt.resolve_python()
 
     return {
         "yt_dlp": _pkg_status("yt-dlp"),
         "yt_dlp_ejs": _pkg_status("yt-dlp-ejs"),
         "curl_cffi": _pkg_status("curl-cffi"),
         "gallery_dl": _pkg_status("gallery-dl"),
+        "runtimePython": {
+            "installed": py_path is not None,
+            "path": str(py_path) if py_path else None,
+        },
+        "jsRuntime": js_runtime,
         "deno": {
-            "installed": deno_pkg["installed"] or bool(deno_path),
-            "version": deno_pkg["version"],
-            "path": deno_path,
+            "installed": bool(js_runtime["usable"]) or deno_pkg["installed"] or bool(js_runtime["path"]),
+            "version": js_runtime["version"] or deno_pkg["version"],
+            "path": js_runtime["path"],
+            "usable": bool(js_runtime["usable"]),
         },
         "ffmpeg": {
             "installed": bool(ffmpeg_path),
@@ -190,9 +201,10 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     pair_changed = asyncio.Event()
     onboarding = OnboardingState(db)
     ffmpeg = FFmpegManager(svc_config.engines_dir)
-    router = EngineRouter(ffmpeg=ffmpeg)
+    runtime = EngineRuntimeManager(svc_config.engines_dir)
+    router = EngineRouter(ffmpeg=ffmpeg, runtime=runtime)
     cookies = EphemeralCookieVault(temp_dir=svc_config.temp_dir)
-    updater = EngineUpdater(config=svc_config, ffmpeg=ffmpeg, ws=ws_manager)
+    updater = EngineUpdater(config=svc_config, ffmpeg=ffmpeg, ws=ws_manager, runtime=runtime)
     health_monitor = PlatformHealthMonitor(router=router, db=db, ws=ws_manager)
     # Panel sockets that report their window as focused: completed toasts are skipped while the
     # user is looking at the panel (it shows its own in-app toast), failures/all-mode still show.
@@ -211,7 +223,9 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         cookie_resolver=lambda ref: cookies.checkout_file(ref, consume=True),
         auto_updater=updater.quick_auto_update_for_retry,
         notifier=notifier,
+        is_updating=lambda: updater.is_updating,
     )
+    updater._on_update_finished = jobs._dispatch
 
     def _on_clipboard_detected(ev: ClipboardEvent) -> None:
         ws_manager.broadcast_threadsafe({"type": "clipboard.detected", **ev.to_dict()})
@@ -246,6 +260,14 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     async def _background_scheduler() -> None:
         # ffmpeg is required for merged video+audio and MP3 conversion: on a fresh install fetch it
         # right away instead of letting the first downloads fail during the startup delay.
+        if not runtime.is_ready():
+            await asyncio.sleep(1)
+            try:
+                await asyncio.to_thread(runtime.ensure_installed)
+            except Exception as exc:
+                logger.warning("Initial isolated engine runtime install failed: %s", exc)
+            finally:
+                await ws_manager.broadcast({"type": "onboarding.updated"})
         if not updater.ffmpeg.ffmpeg_path():
             await asyncio.sleep(2)
             onboarding.ffmpeg_installing = True
@@ -332,6 +354,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.pairing = pairing
     app.state.onboarding = onboarding
     app.state.ffmpeg = ffmpeg
+    app.state.runtime = runtime
     app.state.router = router
     app.state.cookies = cookies
     app.state.updater = updater
@@ -1186,13 +1209,28 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             async def serve_favicon():
                 return FileResponse(favicon, media_type="image/svg+xml")
 
-    onboarding_file = Path(__file__).resolve().parents[2] / "installer" / "first_run.html"
-    if onboarding_file.exists():
+    onboarding_file = _find_onboarding_html()
+    if onboarding_file is not None:
         @app.get("/onboarding")
         async def serve_onboarding():
             return FileResponse(onboarding_file)
 
     return app
+
+
+def _find_onboarding_html() -> Path | None:
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "installer" / "first_run.html")
+        candidates.append(Path(meipass) / "first_run.html")
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent.parent / "first_run.html")
+    candidates.append(Path(__file__).resolve().parents[2] / "installer" / "first_run.html")
+    for c in candidates:
+        if c.exists():
+            return c
+    return None
 
 
 def _find_dashboard_dist() -> Path | None:
@@ -1201,10 +1239,16 @@ def _find_dashboard_dist() -> Path | None:
         p = Path(env_dist)
         if (p / "index.html").exists():
             return p
-    candidates = [
-        Path(__file__).resolve().parents[2] / "dashboard" / "dist",
-        Path(__file__).resolve().parent / "dashboard_dist",
-    ]
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "savekit_service" / "dashboard_dist")
+    candidates.extend(
+        [
+            Path(__file__).resolve().parents[2] / "dashboard" / "dist",
+            Path(__file__).resolve().parent / "dashboard_dist",
+        ]
+    )
     for c in candidates:
         if (c / "index.html").exists():
             return c

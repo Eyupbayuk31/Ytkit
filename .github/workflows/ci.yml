@@ -56,7 +56,33 @@ jobs:
           SAVEKIT_DISABLE_SCHEDULER: "1"
           SAVEKIT_SKIP_OS_TASKS: "1"
           SAVEKIT_NO_CLIPBOARD_WIN32: "1"
-        run: pytest -q -k "winproc or shell_open or notif or migration or clipboard or api_doc"
+        run: pytest -q -k "winproc or shell_open or notif or migration or clipboard or api_doc or f27 or f28"
+      - name: PyInstaller frozen smoke test
+        working-directory: .
+        env:
+          SAVEKIT_NO_NOTIFY: "1"
+          SAVEKIT_DISABLE_SCHEDULER: "1"
+          SAVEKIT_SKIP_OS_TASKS: "1"
+          SAVEKIT_NO_CLIPBOARD_WIN32: "1"
+        run: |
+          pip install pyinstaller
+          pyinstaller --noconfirm --clean --distpath installer/dist --workpath installer/build installer/savekit_service.spec
+          $out = & installer/dist/SaveKitService/SaveKitService.exe --self-test | ConvertFrom-Json
+          if (-not $out.ok -or -not $out.frozen) { throw "self-test failed" }
+          $proc = Start-Process -FilePath "installer/dist/SaveKitService/SaveKitService.exe" -ArgumentList "--no-lock","--port","48799" -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $h = Invoke-RestMethod -Uri "http://127.0.0.1:48799/api/health" -TimeoutSec 2
+                if ($h.service -eq "savekit") { $ok = $true; break }
+              } catch {}
+            }
+            if (-not $ok) { throw "Frozen service health check failed" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
 
   extension:
     name: Browser Extension

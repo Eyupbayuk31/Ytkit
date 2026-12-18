@@ -48,6 +48,12 @@ class PlatformHealthMonitor:
             latency_ms = int((time.perf_counter() - started) * 1000)
             status = "green" if latency_ms < 8000 else "yellow"
             msg = f"{info.engine} · {info.title[:48]}"
+            # F28.4: Verify YouTube returns formats above 720p (catches missing/broken JS runtime)
+            if platform == "youtube" and info.formats:
+                max_h = max((f.height or 0 for f in info.formats if f.hasVideo), default=0)
+                if max_h <= 720:
+                    status = "yellow"
+                    msg = f"720p üstü biçim bulunamadı (en yüksek {max_h}p · JS runtime/deno kontrol et)"
             self.db.upsert_platform_health(platform, status, latency_ms=latency_ms, message=msg)
             return {"platform": platform, "status": status, "latencyMs": latency_ms, "message": msg}
         except AuthRequiredError as exc:

@@ -13,10 +13,14 @@ from pathlib import Path
 
 import uvicorn
 
-from .app import create_app
+from . import __version__
+from .app import _find_dashboard_dist, _find_onboarding_html, create_app, detect_engines
 from .autostart import set_autostart
 from .config import ServiceConfig
+from .engines.ffmpeg_manager import FFmpegManager
+from .engines.runtime_manager import EngineRuntimeManager
 from .notifications import DownloadNotifier
+from . import onboarding as onboarding_mod
 from .panel_window import open_panel_window
 from .single_instance import SingleInstanceLock
 from .tray import SaveKitTray, format_tray_tooltip
@@ -117,7 +121,35 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="Wait N seconds before starting the service (used on Windows login autostart)",
     )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Print runtime/engine/asset diagnostics JSON to stdout and exit",
+    )
     return parser
+
+
+def run_self_test(config: ServiceConfig | None = None) -> dict[str, object]:
+    cfg = config or ServiceConfig()
+    ffmpeg = FFmpegManager(cfg.engines_dir)
+    runtime = EngineRuntimeManager(cfg.engines_dir)
+    engines = detect_engines(cfg, ffmpeg=ffmpeg, runtime=runtime)
+    dash = _find_dashboard_dist()
+    ext_dir = onboarding_mod.find_extension_dir()
+    onboard = _find_onboarding_html()
+    py_path = runtime.resolve_python()
+    return {
+        "ok": True,
+        "version": __version__,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "exe": sys.executable,
+        "dataDir": str(cfg.data_dir),
+        "runtimePython": str(py_path) if py_path else None,
+        "engines": engines,
+        "dashboardDist": str(dash) if dash else None,
+        "extensionDir": str(ext_dir) if ext_dir else None,
+        "onboardingHtml": str(onboard) if onboard else None,
+    }
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -125,6 +157,12 @@ def main(argv: list[str] | None = None) -> None:
     _ensure_std_streams()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.self_test:
+        payload = run_self_test()
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        sys.stdout.flush()
+        sys.exit(0)
 
     if args.startup_delay and args.startup_delay > 0:
         time.sleep(float(args.startup_delay))

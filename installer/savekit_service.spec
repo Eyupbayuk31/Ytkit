@@ -4,10 +4,17 @@ from pathlib import Path
 ROOT = Path(SPECPATH).resolve().parent
 SERVICE_DIR = ROOT / "service"
 DASHBOARD_DIST = ROOT / "dashboard" / "dist"
+FIRST_RUN_HTML = ROOT / "installer" / "first_run.html"
+WORKER_DIR = SERVICE_DIR / "savekit_worker"
+VERSION_FILE = ROOT / "installer" / "version_info.txt"
 
 datas = []
 if DASHBOARD_DIST.exists():
     datas.append((str(DASHBOARD_DIST), "savekit_service/dashboard_dist"))
+if FIRST_RUN_HTML.exists():
+    datas.append((str(FIRST_RUN_HTML), "installer"))
+if WORKER_DIR.exists():
+    datas.append((str(WORKER_DIR), "savekit_worker"))
 
 a = Analysis(
     [str(SERVICE_DIR / "savekit_service" / "main.py")],
@@ -20,16 +27,17 @@ a = Analysis(
         "uvicorn.protocols.http.auto",
         "uvicorn.protocols.websockets.auto",
         "uvicorn.lifespan.on",
-        "yt_dlp",
-        "yt_dlp_ejs",
-        "gallery_dl",
-        "curl_cffi",
         "pystray._win32",
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        "yt_dlp",
+        "yt_dlp_ejs",
+        "gallery_dl",
+        "curl_cffi",
+    ],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
@@ -45,6 +53,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    version=str(VERSION_FILE) if VERSION_FILE.exists() else None,
 )
 
 coll = COLLECT(

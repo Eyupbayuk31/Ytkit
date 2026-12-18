@@ -7,8 +7,6 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-import yt_dlp
-
 from ..models import (
     AudioFormatInfo,
     ChapterInfo,
@@ -22,6 +20,12 @@ from ..models import (
 from ..naming import to_ytdlp_outtmpl
 
 logger = logging.getLogger("savekit.ytdlp")
+
+
+def _import_yt_dlp() -> Any:
+    import yt_dlp  # type: ignore[import-untyped]
+
+    return yt_dlp
 
 
 class EngineError(Exception):
@@ -147,8 +151,9 @@ def _vimeo_player_fallback_url(url: str) -> str | None:
 class YtDlpEngine:
     name = "yt-dlp"
 
-    def __init__(self, ffmpeg_location: str | None = None) -> None:
+    def __init__(self, ffmpeg_location: str | None = None, deno_path: str | None = None) -> None:
         self.ffmpeg_location = ffmpeg_location
+        self.deno_path = deno_path
 
     def _base_opts(self, cookiefile: Path | None = None) -> dict[str, Any]:
         opts: dict[str, Any] = {
@@ -162,16 +167,20 @@ class YtDlpEngine:
         }
         if self.ffmpeg_location:
             opts["ffmpeg_location"] = self.ffmpeg_location
+        if self.deno_path:
+            opts["js_runtimes"] = {"deno": {"path": self.deno_path}}
         if cookiefile and cookiefile.exists():
             opts["cookiefile"] = str(cookiefile)
         return opts
 
     def extract_info(self, url: str, *, cookiefile: Path | None = None) -> MediaInfoResponse:
+        yt_dlp = _import_yt_dlp()
         opts = self._base_opts(cookiefile)
         opts["extract_flat"] = "in_playlist"
         opts["skip_download"] = True
 
         try:
+            yt_dlp = _import_yt_dlp()
             with yt_dlp.YoutubeDL(opts) as ydl:
                 raw = ydl.extract_info(url, download=False)
                 info = ydl.sanitize_info(raw)
@@ -374,6 +383,7 @@ class YtDlpEngine:
             }
         )
         try:
+            yt_dlp = _import_yt_dlp()
             with yt_dlp.YoutubeDL(opts) as ydl:
                 raw = ydl.extract_info(url, download=False)
         except Exception as exc:
@@ -614,6 +624,7 @@ class YtDlpEngine:
                 opts["postprocessors"].append({"key": "ModifyChapters", "sponsorblock_chapter_title": "[SponsorBlock]: %(category_names)l"})
 
         try:
+            yt_dlp = _import_yt_dlp()
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=True)
                 sanitized = ydl.sanitize_info(info) if info else {}

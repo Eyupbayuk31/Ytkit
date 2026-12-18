@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -10,6 +12,8 @@ from ..models import DownloadOptions, EngineAttempt, MediaInfoResponse
 from .direct_engine import DIRECT_EXTS, DirectDownloadEngine
 from .ffmpeg_manager import FFmpegManager
 from .gallerydl_engine import AUDIO_EXTS, IMAGE_EXTS, GalleryDlEngine
+from .runtime_manager import EngineRuntimeManager
+from .worker_client import WorkerClient
 from .ytdlp_engine import (
     AuthRequiredError,
     DownloadCancelledError,
@@ -43,16 +47,39 @@ def _is_gallery_preferred(url: str, platform: str, hint: str | None = None) -> b
 
 
 class EngineRouter:
-    """Routes info extraction and downloads across yt-dlp -> gallery-dl -> direct download."""
+    """Routes info extraction and downloads across yt-dlp (via out-of-process worker) -> gallery-dl -> direct."""
 
-    def __init__(self, ffmpeg: FFmpegManager) -> None:
+    def __init__(
+        self,
+        ffmpeg: FFmpegManager,
+        runtime: EngineRuntimeManager | None = None,
+        *,
+        use_worker: bool | None = None,
+    ) -> None:
         self.ffmpeg = ffmpeg
-        self.ytdlp = YtDlpEngine(ffmpeg_location=ffmpeg.location_for_ytdlp())
-        self.gallerydl = GalleryDlEngine()
+        self.runtime = runtime or EngineRuntimeManager(ffmpeg.engines_dir)
+        # Always use out-of-process worker in frozen builds or when runtime is enabled (can opt out in unit tests)
+        if use_worker is None:
+            env_flag = os.environ.get("SAVEKIT_INPROCESS_YTDLP", "")
+            self.use_worker = bool(getattr(sys, "frozen", False)) or env_flag != "1"
+        else:
+            self.use_worker = use_worker
+
+        deno = self.runtime.resolve_deno_path()
+        self.ytdlp = YtDlpEngine(
+            ffmpeg_location=ffmpeg.location_for_ytdlp(),
+            deno_path=str(deno) if deno else None,
+        )
+        self.worker = WorkerClient(self.runtime, ffmpeg_location=ffmpeg.location_for_ytdlp())
+        self.gallerydl = GalleryDlEngine(python_resolver=self.runtime.resolve_python)
         self.direct = DirectDownloadEngine()
 
     def _refresh_ffmpeg(self) -> None:
-        self.ytdlp.ffmpeg_location = self.ffmpeg.location_for_ytdlp()
+        loc = self.ffmpeg.location_for_ytdlp()
+        self.ytdlp.ffmpeg_location = loc
+        self.worker.ffmpeg_location = loc
+        deno = self.runtime.resolve_deno_path()
+        self.ytdlp.deno_path = str(deno) if deno else None
 
     def extract_info(
         self,
@@ -78,7 +105,11 @@ class EngineRouter:
         for engine_name in order:
             try:
                 if engine_name == "yt-dlp":
-                    res = self.ytdlp.extract_info(url, cookiefile=cookiefile)
+                    res = (
+                        self.worker.extract_info(url, cookiefile=cookiefile)
+                        if self.use_worker
+                        else self.ytdlp.extract_info(url, cookiefile=cookiefile)
+                    )
                     # If gallery-preferred platform (e.g. Instagram /p/ carousel) returned a single video or no formats,
                     # check if gallery-dl sees a richer multi-item carousel.
                     if _is_gallery_preferred(url, platform, hint) and not res.formats and not res.items:
@@ -121,6 +152,8 @@ class EngineRouter:
         cookiefile: Path | None = None,
     ) -> dict[str, Any]:
         self._refresh_ffmpeg()
+        if self.use_worker:
+            return self.worker.extract_items_page(url, offset=offset, limit=limit, cookiefile=cookiefile)
         return self.ytdlp.extract_items_page(url, offset=offset, limit=limit, cookiefile=cookiefile)
 
     def download(
@@ -155,20 +188,36 @@ class EngineRouter:
         for engine_name in order:
             try:
                 if engine_name == "yt-dlp":
-                    res = self.ytdlp.download(
-                        url,
-                        options=options,
-                        download_root=download_root,
-                        filename_template=filename_template,
-                        progress_cb=progress_cb,
-                        cancel_event=cancel_event,
-                        pause_event=pause_event,
-                        cookiefile=cookiefile,
-                        archive_path=archive_path,
-                        items=items,
-                        rate_limit_bps=rate_limit_bps,
-                        profile_delay_sec=profile_delay_sec,
-                    )
+                    if self.use_worker:
+                        res = self.worker.download(
+                            url=url,
+                            options=options,
+                            download_root=download_root,
+                            filename_template=filename_template,
+                            progress_cb=progress_cb,
+                            cancel_event=cancel_event,
+                            pause_event=pause_event,
+                            cookiefile=cookiefile,
+                            archive_path=archive_path,
+                            items=items,
+                            rate_limit_bps=rate_limit_bps,
+                            profile_delay_sec=profile_delay_sec,
+                        )
+                    else:
+                        res = self.ytdlp.download(
+                            url,
+                            options=options,
+                            download_root=download_root,
+                            filename_template=filename_template,
+                            progress_cb=progress_cb,
+                            cancel_event=cancel_event,
+                            pause_event=pause_event,
+                            cookiefile=cookiefile,
+                            archive_path=archive_path,
+                            items=items,
+                            rate_limit_bps=rate_limit_bps,
+                            profile_delay_sec=profile_delay_sec,
+                        )
                 elif engine_name == "gallery-dl":
                     res = self.gallerydl.download(
                         url,
