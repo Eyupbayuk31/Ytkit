@@ -1,0 +1,100 @@
+name: SaveKit Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build Windows Installer & Extension
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Verify single version source matches git tag
+        shell: pwsh
+        run: |
+          python scripts/bump_version.py --check
+          $tagVer = "${{ github.ref_name }}" -replace '^v', ''
+          $pyVer = python -c "import savekit_service; print(savekit_service.__version__)" 2>$null
+          $initLine = Select-String -Path service/savekit_service/__init__.py -Pattern '__version__\s*=\s*"([^"]+)"'
+          $manifestVer = $initLine.Matches[0].Groups[1].Value
+          if ($tagVer -ne $manifestVer) {
+            throw "Git tag ($tagVer) does not match manifest version ($manifestVer). Run scripts/bump_version.py first."
+          }
+          "VERSION=$manifestVer" >> $env:GITHUB_ENV
+
+      - name: Install Python service dependencies & PyInstaller
+        working-directory: service
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\pip.exe install -e ".[dev]" pyinstaller
+
+      - name: Install extension dependencies & package Chrome zip
+        working-directory: extension
+        shell: pwsh
+        run: |
+          npm ci
+          npx vitest run
+          npx wxt build
+          npx wxt zip
+
+      - name: Install dashboard dependencies, test & build
+        working-directory: dashboard
+        shell: pwsh
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Install Inno Setup & build Windows installer
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          .\installer\build_release.ps1
+
+      - name: Compute SHA-256 checksum & prepare release notes
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Path installer/output -Filter "SaveKit-Setup-*.exe" | Select-Object -First 1
+          if (-not $setup) { throw "SaveKit-Setup-*.exe not found in installer/output" }
+          $hash = (Get-FileHash -Path $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($setup.Name)" | Set-Content -Path "$($setup.FullName).sha256" -Encoding ascii
+          $extZip = Get-ChildItem -Path extension/.output -Filter "*-chrome.zip" | Select-Object -First 1
+          if (-not $extZip) { throw "Chrome extension zip not found in extension/.output" }
+          $extHash = (Get-FileHash -Path $extZip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          @"
+          ## SaveKit v$($env:VERSION)
+
+          ### İndirme ve Doğrulama
+          - Kurulum dosyası: \`$($setup.Name)\`
+          - SHA-256: \`$hash\`
+          - Tarayıcı eklentisi (Chrome/Edge/Brave): \`$($extZip.Name)\` (\`$extHash\`)
+
+          > Otomatik güncelleyici kurulum öncesinde yukarıdaki SHA-256 özetini zorunlu olarak doğrular.
+          "@ | Set-Content -Path release_notes.md -Encoding utf8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "SaveKit v${{ env.VERSION }}"
+          body_path: release_notes.md
+          files: |
+            installer/output/SaveKit-Setup-*.exe
+            installer/output/SaveKit-Setup-*.exe.sha256
+            extension/.output/*-chrome.zip

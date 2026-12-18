@@ -25,9 +25,9 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
       - name: Lint (ruff)
-        run: ruff check savekit_service tests
+        run: ruff check savekit_service savekit_worker tests
       - name: Type check (mypy)
-        run: mypy savekit_service
+        run: mypy savekit_service savekit_worker
       - name: Run tests with coverage
         env:
           SAVEKIT_NO_NOTIFY: "1"
@@ -123,5 +123,33 @@ jobs:
         run: npm ci
       - name: Type check
         run: npx tsc --noEmit
+      - name: Unit tests (vitest)
+        run: npm test
       - name: Production build
         run: npm run build
+
+  e2e-smoke:
+    name: E2E Smoke (Playwright + Fake Engine)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: Install service dependencies
+        working-directory: service
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+      - name: Build dashboard
+        working-directory: dashboard
+        run: npm ci && npm run build
+      - name: Run Playwright offline smoke test
+        working-directory: dashboard
+        run: |
+          npx --yes @playwright/test install chromium
+          npx --yes @playwright/test test --config=playwright.config.ts

@@ -35,6 +35,7 @@ from .config import (
 )
 from .cookies import EphemeralCookieVault
 from .db import Database
+from .engines.fake_engine import FakeEngineRouter
 from .engines.ffmpeg_manager import FFmpegManager
 from .engines.router import EngineRouter
 from .engines.runtime_manager import EngineRuntimeManager
@@ -253,7 +254,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     onboarding = OnboardingState(db)
     ffmpeg = FFmpegManager(svc_config.engines_dir)
     runtime = EngineRuntimeManager(svc_config.engines_dir)
-    router = EngineRouter(ffmpeg=ffmpeg, runtime=runtime)
+    router: Any = FakeEngineRouter() if os.environ.get("SAVEKIT_FAKE_ENGINE") == "1" else EngineRouter(ffmpeg=ffmpeg, runtime=runtime)
     cookies = EphemeralCookieVault(temp_dir=svc_config.temp_dir)
     updater = EngineUpdater(
         config=svc_config,
@@ -494,7 +495,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 "domain": exc.domain,
             }
         except Exception as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     @app.post("/api/info/items")
     async def post_info_items(
@@ -533,7 +534,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     @app.post("/api/cookies")
     async def post_cookies(
@@ -1093,7 +1094,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         except ValidationError as exc:
             summary, fields = format_settings_validation_errors(exc)
             return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={"detail": summary, "fields": fields},
             )
         saved = db.save_settings(validated)

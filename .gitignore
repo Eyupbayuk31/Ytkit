@@ -39,5 +39,10 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Installer build outputs
+installer/dist/
+installer/build/
+installer/output/
+
 # Claude Code local config
 .claude/

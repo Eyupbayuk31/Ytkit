@@ -154,3 +154,10 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 - **Bildirim eylemleri (`uri_scheme.py`, `notifications.py`):** Hata bildirimlerine `savekit://retry/<jobId>` protokol düğmesi eklendi; HKCU altında `savekit://` şeması kaydedilir ve `--uri` ile çalışan yerel servise iletilir.
 - **Depolama kotası ve temizlik:** `storageQuotaGb` doluluk yüzdesi `%85+` uyarısı üretir; `POST /api/storage/cleanup` yalnızca `downloadDir` içindeki eski tamamlanan dosyaları `dryRun` önizlemeli olarak Geri Dönüşüm Kutusu'na (`trash.py`) taşır.
 - **Kapsamlı yerel API anahtarları (`security.py`):** `api_tokens` tablosu yalnızca SHA-256 özet saklar; `download` kapsamlı anahtarlar `/api/download`, `/api/download/batch` ve `/api/jobs` uçlarına erişebilirken ayar/yönetim uçları `403 Forbidden` döner.
+
+## ADR-030: Tek Sürüm Kaynağı, Panel Testleri, Çevrimdışı E2E ve Otomatik Yayın Hattı (F33)
+- **Tek sürüm kaynağı (`scripts/bump_version.py`):** 7 sürüm dosyasını (`pyproject.toml`, `__init__.py`, `savekit.iss`, `version_info.txt`, `wxt.config.ts`, `extension/package.json`, `dashboard/package.json`) tek komutla günceller; `test_version_consistency.py` tümünün eşitliğini CI'da zorunlu kılar.
+- **Panel birim testleri:** `dashboard/` altına `vitest` + `@testing-library/react` + `jsdom` eklendi (`api.test.ts`, `pages.test.tsx`); CI'da her commit'te çalışır.
+- **Çevrimdışı E2E (`SAVEKIT_FAKE_ENGINE=1`):** `FakeEngineRouter` harici ağa çıkmadan deterministik metadata ve `.mp4` dosyası üretir; hem `pytest` (`test_f33_smoke_e2e.py`) hem Playwright (`dashboard/e2e/smoke.spec.ts`) bu modla servis + panel akışını doğrular.
+- **Yayın iş akışı (`.github/workflows/release.yml`):** `v*` etiketinde sürüm tutarlılığını kontrol eder, Windows kurulum dosyasını ve eklenti zip'ini üretir, SHA-256 özetini hem `.sha256` dosyası hem Release notu olarak yayınlar.
+- **Temizlik:** `HTTP_422_UNPROCESSABLE_CONTENT` geçişi ve `httpx2` geliştirme bağımlılığı ile `pytest` sıfır uyarıya indirildi; `installer/dist|build|output` `.gitignore`'a eklendi.
