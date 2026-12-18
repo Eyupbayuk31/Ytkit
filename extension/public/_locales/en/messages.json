@@ -1,0 +1,7 @@
+{
+  "extName": { "message": "SaveKit" },
+  "extDescription": { "message": "Local media downloader and YouTube SponsorBlock skipper" },
+  "actionDownloadPage": { "message": "Download this page with SaveKit" },
+  "actionDownloadAudio": { "message": "Download audio only (MP3)" },
+  "actionOpenPanel": { "message": "Open SaveKit panel" }
+}

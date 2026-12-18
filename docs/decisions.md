@@ -184,3 +184,6 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 ## ADR-035: Performans (Parçalı İndirme, Bilgi Önbelleği, Hız Örneklemesi) ve Eklenti 2.0 (F24/F21)
 - **Performans (`ytdlp_engine.py`, `app.py`, `jobs.py`):** `fragmentConcurrency` (`concurrent_fragment_downloads`) ve opsiyonel `aria2c` harici indirici ayarlandı; herkese açık `/api/info` yanıtları normalize URL anahtarıyla 10 dk bellekte (en fazla 128 kayıt, çerezli istekler hariç) önbelleklenir; WS ilerleme olayları 250 ms kısma ile gider ve 5 sn'lik hız örnekleri `job_speed_samples` tablosuna yazılır.
 - **Eklenti 2.0 (`mediaCollector.ts`, `wxt.config.ts`):** DOM medya toplayıcısı (srcset yüksek çözünürlük, video, doğrudan bağlantılar, min genişlik filtresi) eklendi; Firefox MV2 için `browser_specific_settings.gecko.id` ve `zip:firefox` betiği tanımlandı; SponsorBlock atlama istatistikleri `/api/stats/sponsorblock` ile kalıcı tutulur.
+
+## ADR-036: Çoklu Dil Altyapısı (i18n `tr`/`en`)
+- **Sözlükler & `Intl`:** Panel için `dashboard/src/i18n/{tr,en}.json` ve `Intl` tarih/sayı biçimleyicileri (`index.ts`), eklenti için standart WebExtensions `_locales/{tr,en}/messages.json`, servis için yapısal hata/bildirim kodları (`i18n.py`: `{ code, params, message }`) eklendi. `tr` ve `en` anahtar eşitliği birim testlerle güvence altına alındı.

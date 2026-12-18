@@ -1,0 +1,7 @@
+{
+  "extName": { "message": "SaveKit" },
+  "extDescription": { "message": "Yerel medya indirici ve YouTube sponsor atlayıcı" },
+  "actionDownloadPage": { "message": "Bu sayfayı SaveKit ile indir" },
+  "actionDownloadAudio": { "message": "Yalnızca ses (MP3) olarak indir" },
+  "actionOpenPanel": { "message": "SaveKit panelini aç" }
+}

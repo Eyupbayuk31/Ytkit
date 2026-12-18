@@ -123,6 +123,12 @@ export interface UserSettings {
   playlistAsChildJobs?: boolean;
   storageQuotaGb?: number | null;
   autoCleanupDays?: number | null;
+  historyRetentionDays?: number | null;
+  hwaccel?: 'auto' | 'off';
+  fragmentConcurrency?: number;
+  externalDownloader?: 'none' | 'aria2c';
+  language?: 'auto' | 'tr' | 'en';
+  experimentalTranscription?: boolean;
   appUpdates?: 'notify' | 'auto' | 'off';
   engineUpdates?: 'auto' | 'notify' | 'off';
   engineChannel?: 'stable' | 'nightly';
