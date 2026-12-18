@@ -117,6 +117,7 @@ class JobManager:
         self._started: set[str] = set()
         self._timers: list[threading.Timer] = []
         self._shutdown = False
+        self._accepting_jobs = True
 
         self._global_paused = False
         self._schedule_paused = False
@@ -207,6 +208,46 @@ class JobManager:
                 needs_auth_count,
             )
             self._dispatch()
+
+    @property
+    def is_paused(self) -> bool:
+        with self._lock:
+            return self._global_paused
+
+    def active_summary(self) -> tuple[int, float]:
+        """Return (active_downloading_count, total_speed_bps) for tray tooltip."""
+        active = self.db.list_jobs(status="active", limit=100)
+        downloading = [j for j in active if j.get("status") in ("downloading", "processing")]
+        speed = sum(float(j.get("speedBps") or 0.0) for j in downloading)
+        return len(downloading), speed
+
+    def begin_graceful_shutdown(self) -> int:
+        """Stop accepting new jobs, mark running/queued jobs paused (preserving .part files), and cancel workers."""
+        paused_count = 0
+        with self._lock:
+            self._accepting_jobs = False
+            self._shutdown = True
+            for t in self._timers:
+                t.cancel()
+            self._timers.clear()
+            for job_id, entry in list(self._running.items()):
+                self.db.update_job(
+                    job_id,
+                    status="paused",
+                    stage="shutdown_paused",
+                    speedBps=None,
+                    etaSeconds=None,
+                )
+                entry.pause_ev.set()
+                entry.cancel_ev.set()
+                paused_count += 1
+            for job_id, entry in list(self._pending.items()):
+                entry.pause_ev.set()
+                job = self.db.get_job(job_id)
+                if job and job.get("status") in ("queued", "waiting_retry"):
+                    self.db.update_job(job_id, status="paused", stage="shutdown_paused")
+                    paused_count += 1
+        return paused_count
 
     def shutdown(self) -> None:
         with self._lock:
@@ -375,6 +416,9 @@ class JobManager:
         return request.options
 
     def enqueue(self, request: DownloadRequest) -> dict[str, Any]:
+        with self._lock:
+            if not self._accepting_jobs:
+                raise JobStateError("SaveKit kapanıyor; yeni indirme kabul edilmiyor.")
         platform = detect_platform(request.url)
         settings = self.db.get_settings()
 
@@ -634,6 +678,9 @@ class JobManager:
         except DownloadCancelledError as exc:
             if entry.restart_ev.is_set() and not self._shutdown:
                 requeued = self._requeue_for_restart(entry)
+                return
+            if self._shutdown:
+                # Graceful shutdown already marked this job as paused so it resumes on next start.
                 return
             updated = self.db.update_job(
                 job_id, status="cancelled", stage="cancelled", error=str(exc), errorCategory="cancelled"
@@ -1021,6 +1068,7 @@ class JobManager:
                 ev.set()
                 self.db.update_job(job_id, status="paused", stage="paused")
         self.ws.broadcast_threadsafe({"type": "queue.state", "paused": True})
+        self.ws.broadcast_threadsafe({"type": "queue.paused", "paused": True})
 
     def resume_all(self) -> None:
         with self._lock:
@@ -1030,6 +1078,7 @@ class JobManager:
                 status_ = self._live_status(job_id)
                 self.db.update_job(job_id, status=status_, stage=status_)
         self.ws.broadcast_threadsafe({"type": "queue.state", "paused": False})
+        self.ws.broadcast_threadsafe({"type": "queue.paused", "paused": False})
         self._dispatch()
 
     def cancel(self, job_id: str) -> dict[str, Any] | None:

@@ -570,6 +570,11 @@ class Database:
             "undoneAt": row["undone_at"],
         }
 
+    def wal_checkpoint(self) -> None:
+        """Flush WAL frames to the main database file before graceful exit (F27.7)."""
+        with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+
     def mark_reorganize_undone(self, op_id: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE reorganize_log SET undone_at = ? WHERE op_id = ?", (utc_now_iso(), op_id))

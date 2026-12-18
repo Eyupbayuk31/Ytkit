@@ -264,6 +264,22 @@ class DownloadNotifier:
         except Exception as exc:
             logger.debug("Clipboard toast skipped: %s", exc)
 
+    def info_message(self, heading: str, body: str) -> None:
+        """Show a plain informational Windows toast (used for port conflicts and graceful exit)."""
+        xml = (
+            "<toast>"
+            "<visual><binding template=\"ToastGeneric\">"
+            f"<text>{escape(heading)}</text>"
+            f"<text hint-maxLines=\"2\">{escape(body)}</text>"
+            "<text placement=\"attribution\">SaveKit</text>"
+            "</binding></visual>"
+            "</toast>"
+        )
+        try:
+            self._send(xml)
+        except Exception as exc:
+            logger.debug("Info toast skipped: %s", exc)
+
     def test(self) -> None:
         """Settings page "Test bildirimi": always shown regardless of mode."""
         root = self._get_root()

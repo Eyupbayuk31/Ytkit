@@ -15,6 +15,12 @@
 ### `GET /api/health`
 Servis durumunu, motor sürümlerini, platform sağlık matrisini ve kuyruk özetini döner.
 
+### `GET /api/service/status`
+Süreç bilgisini (`pid`, `exe`, `frozen`, `port`, `uptimeSeconds`), kuyruk duraklatma durumunu ve ayrıntılı otomatik başlatma durumunu (`autostart: { setting, registered, mechanism, command, pathOk, lastError }`) döner. Token gerektirir.
+
+### `POST /api/service/shutdown`
+Düzgün kapanış başlatır: yeni iş kabulünü kapatır, aktif inen işleri `.part` korunarak `paused` işaretler, SQLite `WAL` checkpoint uygular ve servisi temiz kapatır. Token gerektirir.
+
 ### `POST /api/pair/code`
 Panelden tek kullanımlık 6 haneli eşleştirme kodu üretir (TTL: 180 sn). Token gerektirir.
 
@@ -219,7 +225,7 @@ Sunucu aşağıdaki JSON olaylarını yayınlar:
 
 - `connected`, `pong`
 - `job.created`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`, `job.needs_auth`, `job.children`
-- `queue.state`, `queue.reordered`, `domain.cooldown`
+- `queue.state`, `queue.paused`, `queue.reordered`, `domain.cooldown`
 - `clipboard.detected` (`{ url, platform, detectedAt, action }`)
 - `pair.requests`, `onboarding.updated`
 - `update.status`, `health.updated`, `adapter.warning`

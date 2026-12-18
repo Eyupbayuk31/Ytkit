@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
+import json
 import logging
 import os
 import shutil
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from . import __version__
-from .autostart import is_autostart_enabled, set_autostart
+from .autostart import get_autostart_status, is_autostart_enabled, reconcile_autostart, set_autostart
 from .clipboard_watch import ClipboardEvent, ClipboardWatcher
 from .config import (
     ServiceConfig,
@@ -271,10 +273,31 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 logger.warning("Background scheduler tick error: %s", exc)
             await asyncio.sleep(3600)
 
+    def _apply_install_prefs() -> None:
+        prefs_path = svc_config.data_dir / "install_prefs.json"
+        if not prefs_path.exists():
+            return
+        try:
+            raw = json.loads(prefs_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and "autoStart" in raw:
+                cur = db.get_settings()
+                cur.autoStart = bool(raw["autoStart"])
+                db.save_settings(cur)
+                logger.info("Applied install_prefs.json (autoStart=%s)", cur.autoStart)
+        except Exception as exc:
+            logger.warning("Failed to apply install_prefs.json: %s", exc)
+        finally:
+            try:
+                prefs_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         ws_manager.bind_loop(asyncio.get_running_loop())
         logger.info("SaveKit service starting on %s:%s", svc_config.host, svc_config.port)
+        _apply_install_prefs()
+        await asyncio.to_thread(reconcile_autostart, db.get_settings())
         if os.environ.get("SAVEKIT_NO_NOTIFY") != "1":
             await asyncio.to_thread(lambda: register_app_identity(ensure_icon(svc_config.data_dir)))
         sched_task: asyncio.Task[None] | None = None
@@ -314,8 +337,10 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.updater = updater
     app.state.health_monitor = health_monitor
     app.state.jobs = jobs
+    app.state.notifier = notifier
     app.state.clipboard_watcher = clipboard_watcher
     app.state.queue_scheduler = queue_scheduler
+    app.state.shutdown_callback = None
     app.state.log_file = log_file
     app.state.started_at = started_at
 
@@ -486,9 +511,15 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 )
 
         if body.childItems and db.get_settings().playlistAsChildJobs:
-            return jobs.enqueue_parent_with_children(body)
+            try:
+                return jobs.enqueue_parent_with_children(body)
+            except JobStateError as exc:
+                raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
-        job = jobs.enqueue(body)
+        try:
+            job = jobs.enqueue(body)
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
         return {"job": job}
 
     @app.post("/api/download/batch", status_code=status.HTTP_202_ACCEPTED)
@@ -1017,10 +1048,38 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
 
     @app.get("/api/updates/status")
     async def get_updates_status(_: str = Depends(require_token)) -> dict[str, Any]:
+        cur_settings = db.get_settings()
+        autostart_info = get_autostart_status(cur_settings.autoStart)
         return {
             **updater.get_status(),
             "autostartRegistered": is_autostart_enabled(),
+            "autostart": autostart_info,
         }
+
+    @app.get("/api/service/status")
+    async def get_service_status(_: str = Depends(require_token)) -> dict[str, Any]:
+        cur_settings = db.get_settings()
+        return {
+            "service": "savekit",
+            "version": __version__,
+            "pid": os.getpid(),
+            "exe": sys.executable,
+            "frozen": bool(getattr(sys, "frozen", False)),
+            "port": svc_config.port,
+            "uptimeSeconds": round(time.monotonic() - started_at, 2),
+            "paused": jobs.is_paused,
+            "autostart": get_autostart_status(cur_settings.autoStart),
+            "queue": db.get_queue_summary(),
+        }
+
+    @app.post("/api/service/shutdown")
+    async def post_service_shutdown(_: str = Depends(require_token)) -> dict[str, Any]:
+        paused_count = jobs.begin_graceful_shutdown()
+        await asyncio.to_thread(db.wal_checkpoint)
+        cb: Callable[[], None] | None = app.state.shutdown_callback
+        if cb is not None:
+            asyncio.get_running_loop().call_later(0.15, cb)
+        return {"ok": True, "pausedJobs": paused_count}
 
     @app.post("/api/updates/run")
     async def post_updates_run(

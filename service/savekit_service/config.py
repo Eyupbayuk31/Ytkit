@@ -317,7 +317,6 @@ class ServiceConfig:
     def __init__(self, data_dir: Path | None = None, port: int | None = None) -> None:
         self.data_dir: Path = (data_dir or default_data_dir()).resolve()
         self.host: str = "127.0.0.1"  # Always loopback-only
-        self.port: int = port or int(os.environ.get("SAVEKIT_PORT", "48721"))
         self.engines_dir: Path = self.data_dir / "engines"
         self.logs_dir: Path = self.data_dir / "logs"
         self.temp_dir: Path = self.data_dir / "tmp"
@@ -325,6 +324,7 @@ class ServiceConfig:
         self.db_path: Path = self.data_dir / "savekit.db"
         self.config_path: Path = self.data_dir / "config.json"
         self.archive_path: Path = self.data_dir / "archive.txt"
+        self.port: int = self._resolve_initial_port(port)
 
         for directory in (
             self.data_dir,
@@ -336,6 +336,29 @@ class ServiceConfig:
             directory.mkdir(parents=True, exist_ok=True)
 
         self._token = self._load_or_create_token()
+
+    def _resolve_initial_port(self, explicit_port: int | None) -> int:
+        if explicit_port is not None:
+            return int(explicit_port)
+        env_port = os.environ.get("SAVEKIT_PORT")
+        if env_port:
+            return int(env_port)
+        if self.config_path.exists():
+            try:
+                data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                saved_port = data.get("port")
+                if isinstance(saved_port, int) and 1024 <= saved_port <= 65535:
+                    return saved_port
+            except Exception:
+                pass
+        return 48721
+
+    def save_port(self, port: int) -> None:
+        self.port = int(port)
+        self.config_path.write_text(
+            json.dumps({"token": self._token, "port": self.port}, indent=2),
+            encoding="utf-8",
+        )
 
     def _load_or_create_token(self) -> str:
         env_token = os.environ.get("SAVEKIT_TOKEN")
