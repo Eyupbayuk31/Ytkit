@@ -50,8 +50,11 @@ import { QueueRail, platformName } from './components/QueueRail';
 import { StatsStrip } from './components/StatsStrip';
 import { ToastStack, useToasts, type ToastKind } from './components/Toasts';
 import { Segmented, Switch } from './components/ui';
+import { RulesPage } from './pages/RulesPage';
+import { SchedulePage } from './pages/SchedulePage';
+import { ImportExportPage } from './pages/ImportExport';
 
-type PageKey = 'queue' | 'history' | 'platforms' | 'settings' | 'system' | 'logs';
+type PageKey = 'queue' | 'history' | 'rules' | 'schedule' | 'import' | 'platforms' | 'settings' | 'system' | 'logs';
 
 const ACTIVE_STATUSES = ['queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth'];
 /** How long a just-finished job stays in the queue showing its drawn check mark. */
@@ -158,6 +161,14 @@ export function App() {
   const [busyHealthProbe, setBusyHealthProbe] = useState(false);
   const [busyUpdate, setBusyUpdate] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [childProgress, setChildProgress] = useState<Record<string, { total: number; done: number; failed: number }>>({});
+  const [appUpdateStatus, setAppUpdateStatus] = useState<{
+    currentVersion: string;
+    latestVersion: string | null;
+    updateAvailable: boolean;
+    lastError: string | null;
+  } | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -372,6 +383,16 @@ export function App() {
             title: 'Eklenti güncellendi',
             body: `Yeni sürüm (${String(ev.expectedVersion || '')}) yeniden yükleniyor.`,
           });
+        } else if (type === 'job.children' && typeof ev.parentId === 'string') {
+          setChildProgress((prev) => ({
+            ...prev,
+            [ev.parentId as string]: {
+              total: Number(ev.total || 0),
+              done: Number(ev.done || 0),
+              failed: Number(ev.failed || 0),
+            },
+          }));
+          void refreshAll();
         } else if (type === 'queue.reordered' || type === 'domain.cooldown' || type === 'job.needs_auth') {
           void refreshAll();
         } else if (type === 'health.updated' || type === 'update.status' || type === 'adapter.warning') {
@@ -583,11 +604,15 @@ export function App() {
   const handleSaveSettings = async () => {
     if (!settings) return;
     setSavingSettings(true);
+    setFieldErrors({});
     try {
       await apiRequest('/api/settings', { method: 'PUT', body: JSON.stringify(settings) });
       showNotice('Ayarlar kaydedildi.', 'ok');
       await refreshAll();
     } catch (err) {
+      if (err instanceof ApiError && err.fields) {
+        setFieldErrors(err.fields);
+      }
       showError('Ayarlar kaydedilemedi.', err);
     } finally {
       setSavingSettings(false);
@@ -634,6 +659,9 @@ export function App() {
   const navItems: Array<{ key: PageKey; label: string; icon: typeof Download; badge?: number }> = [
     { key: 'queue', label: 'Kuyruk', icon: Download, badge: activeJobs.length },
     { key: 'history', label: 'Geçmiş', icon: History },
+    { key: 'rules', label: 'Kurallar', icon: ListChecks },
+    { key: 'schedule', label: 'Zamanlama', icon: Activity },
+    { key: 'import', label: 'İçe / Dışa Aktar', icon: FolderOpen },
     { key: 'platforms', label: 'Platformlar', icon: ShieldCheck, badge: adapters.filter((a) => a.status === 'degraded').length || undefined },
     { key: 'settings', label: 'Ayarlar', icon: Settings },
     { key: 'system', label: 'Sistem', icon: Activity },
@@ -851,6 +879,12 @@ export function App() {
                                   <span className="pill">{platformName(job.platform)}</span>
                                   {job.engine ? <span className="pill">{job.engine}</span> : null}
                                   <span className={`pill ${done ? 'ok' : ''}`}>{STATUS_LABELS[job.status] || job.status}</span>
+                                  {childProgress[job.id] ? (
+                                    <span className="pill">
+                                      {childProgress[job.id].done}/{childProgress[job.id].total} öğe
+                                    </span>
+                                  ) : null}
+                                  {job.parentId ? <span className="pill">Alt iş</span> : null}
                                   <span className="mono-metric"><AnimatedNumber value={done ? 100 : job.progress} suffix="%" /></span>
                                   {done ? null : (
                                     <>
@@ -1076,6 +1110,47 @@ export function App() {
                     </motion.div>
                   )}
                 </motion.section>
+              )}
+
+              {page === 'rules' && settings && (
+                <RulesPage
+                  settings={settings}
+                  onChangeSettings={setSettings}
+                  onSaveSettings={handleSaveSettings}
+                  saving={savingSettings}
+                  fieldErrors={fieldErrors}
+                  onNotice={showNotice}
+                  onError={showError}
+                />
+              )}
+
+              {page === 'schedule' && settings && (
+                <SchedulePage
+                  settings={settings}
+                  jobs={jobs}
+                  onChangeSettings={setSettings}
+                  onSaveSettings={handleSaveSettings}
+                  onRefreshJobs={refreshAll}
+                  saving={savingSettings}
+                  fieldErrors={fieldErrors}
+                  onNotice={showNotice}
+                  onError={showError}
+                />
+              )}
+
+              {page === 'import' && settings && (
+                <ImportExportPage
+                  settings={settings}
+                  onChangeSettings={setSettings}
+                  onSaveSettings={handleSaveSettings}
+                  onRefreshJobs={refreshAll}
+                  onInspectUrl={(u) => {
+                    setPage('queue');
+                    setPendingUrl(u);
+                  }}
+                  onNotice={showNotice}
+                  onError={showError}
+                />
               )}
 
               {page === 'platforms' && (
@@ -1537,6 +1612,94 @@ export function App() {
                       <button type="button" className="btn" onClick={() => setWizardOpen(true)}>Adım adım</button>
                     </div>
                   </div>
+
+                  <h3 className="section-heading">Güncelleme ve ayar yedeği</h3>
+                  <div className="panel form-grid">
+                    <div className="field">
+                      <label>Uygulama güncellemeleri</label>
+                      <Segmented
+                        name="app-updates"
+                        size="sm"
+                        value={settings.appUpdates ?? 'notify'}
+                        onChange={(v) => setSettings({ ...settings, appUpdates: v })}
+                        options={[
+                          { value: 'notify', label: 'Bildir' },
+                          { value: 'auto', label: 'Otomatik' },
+                          { value: 'off', label: 'Kapalı' },
+                        ]}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Motor güncellemeleri</label>
+                      <Segmented
+                        name="engine-updates"
+                        size="sm"
+                        value={settings.engineUpdates ?? 'auto'}
+                        onChange={(v) => setSettings({ ...settings, engineUpdates: v })}
+                        options={[
+                          { value: 'auto', label: 'Otomatik' },
+                          { value: 'notify', label: 'Bildir' },
+                          { value: 'off', label: 'Kapalı' },
+                        ]}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>yt-dlp kanalı</label>
+                      <Segmented
+                        name="engine-channel"
+                        size="sm"
+                        value={settings.engineChannel ?? 'stable'}
+                        onChange={(v) => setSettings({ ...settings, engineChannel: v })}
+                        options={[
+                          { value: 'stable', label: 'Kararlı' },
+                          { value: 'nightly', label: 'Nightly' },
+                        ]}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Ölçülü bağlantıda otomatik güncellemeyi atla</label>
+                      <Switch
+                        checked={settings.skipAutoUpdateOnMetered ?? true}
+                        onChange={(v) => setSettings({ ...settings, skipAutoUpdateOnMetered: v })}
+                        label="Ölçülü bağlantıda otomatik güncellemeyi atla"
+                      />
+                    </div>
+                    <div className="field full">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={async () => {
+                          const resp = await fetch('/api/settings/export', { headers: token ? { 'X-SaveKit-Token': token } : undefined });
+                          const blob = await resp.blob();
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = 'savekit-settings.json';
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                      >
+                        Ayarları dışa aktar (JSON)
+                      </button>
+                      <input
+                        type="file"
+                        accept=".json"
+                        aria-label="Ayar yedeği içe aktar"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          try {
+                            const raw = JSON.parse(await f.text());
+                            await apiRequest('/api/settings/import?dryRun=false', { method: 'POST', body: JSON.stringify(raw) });
+                            showNotice('Ayar yedeği içe aktarıldı.', 'ok');
+                            await refreshAll();
+                          } catch (err) {
+                            showError('Ayar içe aktarılamadı', err);
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
                 </motion.section>
               )}
 
@@ -1600,6 +1763,81 @@ export function App() {
                       </div>
                     </div>
                   ) : null}
+
+                  <h3 className="section-heading">SaveKit uygulama güncellemesi ve tanılama</h3>
+                  <div className="panel">
+                    <div className="switch-row">
+                      <span>
+                        {appUpdateStatus
+                          ? appUpdateStatus.updateAvailable
+                            ? `Yeni sürüm var: v${appUpdateStatus.latestVersion} (mevcut: v${appUpdateStatus.currentVersion})`
+                            : `Güncel (v${appUpdateStatus.currentVersion})`
+                          : `Mevcut sürüm: v${health?.version || '0.1.0'}`}
+                      </span>
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={async () => {
+                            try {
+                              const st = await apiRequest<{
+                                currentVersion: string;
+                                latestVersion: string | null;
+                                updateAvailable: boolean;
+                                lastError: string | null;
+                              }>('/api/app-update/check', { method: 'POST' });
+                              setAppUpdateStatus(st);
+                              showNotice(st.updateAvailable ? `v${st.latestVersion} bulundu.` : 'Uygulama güncel.', 'info');
+                            } catch (err) {
+                              showError('Güncelleme kontrolü başarısız', err);
+                            }
+                          }}
+                        >
+                          Güncellemeleri kontrol et
+                        </button>
+                        {appUpdateStatus?.updateAvailable ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={async () => {
+                              try {
+                                await apiRequest('/api/app-update/install', { method: 'POST' });
+                                showNotice('Kurulum başlatıldı; servis yeniden başlayacak.', 'ok');
+                              } catch (err) {
+                                showError('Kurulum başlatılamadı', err);
+                              }
+                            }}
+                          >
+                            Güncelle
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={async () => {
+                            try {
+                              const resp = await fetch('/api/diagnostics.zip', {
+                                headers: token ? { 'X-SaveKit-Token': token } : undefined,
+                              });
+                              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                              const blob = await resp.blob();
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = 'savekit-diagnostics.zip';
+                              a.click();
+                              URL.revokeObjectURL(url);
+                              showNotice('Tanılama paketi indirildi.', 'ok');
+                            } catch (err) {
+                              showError('Tanılama paketi alınamadı', err);
+                            }
+                          }}
+                        >
+                          Tanılama paketi indir
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </motion.section>
               )}
 

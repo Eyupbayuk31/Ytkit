@@ -207,15 +207,36 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   const resp = await fetch(path, { ...init, headers });
   if (!resp.ok) {
     const text = await resp.text().catch(() => resp.statusText);
-    throw new ApiError(resp.status, readableError(text) || `HTTP ${resp.status}`);
+    const fields = extractFieldErrors(text);
+    throw new ApiError(resp.status, readableError(text) || `HTTP ${resp.status}`, fields);
   }
   return (await resp.json()) as T;
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(
+    public status: number,
+    message: string,
+    public fields?: Record<string, string>,
+  ) {
     super(message);
   }
+}
+
+function extractFieldErrors(text: string): Record<string, string> | undefined {
+  try {
+    const body = JSON.parse(text) as { fields?: unknown };
+    if (body.fields && typeof body.fields === 'object' && !Array.isArray(body.fields)) {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(body.fields as Record<string, unknown>)) {
+        out[k] = String(v);
+      }
+      return out;
+    }
+  } catch {
+    // not JSON
+  }
+  return undefined;
 }
 
 /** FastAPI returns {"detail": "..."} or {"detail": [{msg}]}; show the human part, not raw JSON. */
