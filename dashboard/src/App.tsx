@@ -59,7 +59,7 @@ import { ConvertPage } from './pages/ConvertPage';
 
 type PageKey = 'queue' | 'history' | 'library' | 'convert' | 'rules' | 'schedule' | 'import' | 'subscriptions' | 'platforms' | 'settings' | 'system' | 'logs';
 
-const ACTIVE_STATUSES = ['queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth'];
+const ACTIVE_STATUSES = ['queued', 'downloading', 'recording', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth'];
 /** How long a just-finished job stays in the queue showing its drawn check mark. */
 const DONE_LINGER_MS = 2600;
 

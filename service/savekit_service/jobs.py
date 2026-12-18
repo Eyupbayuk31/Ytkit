@@ -38,7 +38,7 @@ from .ws import ConnectionManager
 logger = logging.getLogger("savekit.jobs")
 
 
-ACTIVE_STATUSES = frozenset({"queued", "downloading", "processing", "paused", "waiting_retry", "scheduled", "needs_auth"})
+ACTIVE_STATUSES = frozenset({"queued", "downloading", "recording", "processing", "paused", "waiting_retry", "scheduled", "needs_auth"})
 
 
 def _final_size_fields(result: dict[str, Any]) -> dict[str, Any]:
@@ -72,6 +72,7 @@ class _QueueEntry:
     cancel_ev: threading.Event = field(default_factory=threading.Event)
     pause_ev: threading.Event = field(default_factory=threading.Event)
     restart_ev: threading.Event = field(default_factory=threading.Event)
+    stop_recording_ev: threading.Event = field(default_factory=threading.Event)
     attempts: int = 0
     retry_at_epoch: float | None = None
     scheduled_at_epoch: float | None = None
@@ -597,8 +598,8 @@ class JobManager:
 
             self.db.update_job(
                 job_id,
-                status="paused" if pause_ev.is_set() else "downloading",
-                stage="paused" if pause_ev.is_set() else "starting",
+                status="paused" if pause_ev.is_set() else ("recording" if entry.options.mode == "live" else "downloading"),
+                stage="paused" if pause_ev.is_set() else ("recording" if entry.options.mode == "live" else "starting"),
                 retryAt=None,
                 errorCategory=None,
             )
@@ -698,6 +699,31 @@ class JobManager:
         except DownloadCancelledError as exc:
             if entry.restart_ev.is_set() and not self._shutdown:
                 requeued = self._requeue_for_restart(entry)
+                return
+            if entry.stop_recording_ev.is_set() and entry.options.mode == "live":
+                # F20: Graceful live recording stop — finalize any recorded file on disk
+                candidates = sorted(
+                    [p for p in download_root.rglob("*") if p.is_file() and p.suffix.lower() in (".mp4", ".mkv", ".ts", ".webm")],
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                out_files = [str(candidates[0])] if candidates else []
+                updated = self.db.update_job(
+                    job_id,
+                    status="completed",
+                    stage="completed",
+                    progress=100.0,
+                    outputPath=out_files[0] if out_files else str(download_root),
+                    outputFiles=out_files,
+                    completedAt=utc_now_iso(),
+                    error=None,
+                )
+                self.ws.broadcast_threadsafe({"type": "job.completed", "jobId": job_id, "job": updated})
+                if updated and self._on_job_completed:
+                    try:
+                        self._on_job_completed(updated)
+                    except Exception:
+                        pass
                 return
             if self._shutdown:
                 # Graceful shutdown already marked this job as paused so it resumes on next start.
@@ -1047,6 +1073,24 @@ class JobManager:
                 if job_id in self._running:
                     entry.restart_ev.set()
                     entry.cancel_ev.set()
+        return updated
+
+    def stop_recording(self, job_id: str) -> dict[str, Any] | None:
+        """Gracefully finalize an active live stream recording (F20)."""
+        job = self.db.get_job(job_id)
+        if not job:
+            return None
+        if job["status"] != "recording":
+            raise JobStateError("Yalnızca aktif canlı kayıt durdurulup sonlandırılabilir.")
+        with self._lock:
+            entry = self._running.get(job_id)
+            if entry:
+                entry.stop_recording_ev.set()
+                entry.cancel_ev.set()
+        updated = self.db.update_job(job_id, stage="finalizing_recording")
+        self.ws.broadcast_threadsafe(
+            {"type": "job.progress", "jobId": job_id, "status": "recording", "stage": "finalizing_recording", "job": updated}
+        )
         return updated
 
     # ── Core job controls (pause/resume/cancel/retry/delete/bulk) ──────────

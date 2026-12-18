@@ -874,6 +874,16 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="İş bulunamadı.")
         return {"job": job}
 
+    @app.post("/api/jobs/{job_id}/stop-recording")
+    async def stop_recording_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        try:
+            job = jobs.stop_recording(job_id)
+        except JobStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        if not job:
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"job": job}
+
     @app.post("/api/jobs/{job_id}/retry", status_code=status.HTTP_202_ACCEPTED)
     async def retry_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
         job = jobs.retry(job_id)

@@ -486,7 +486,7 @@ class Database:
         params: list[Any] = []
         if status and status != "all":
             if status == "active":
-                clauses.append("status IN ('queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth')")
+                clauses.append("status IN ('queued', 'downloading', 'recording', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth')")
             else:
                 clauses.append("status = ?")
                 params.append(status)

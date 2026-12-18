@@ -126,6 +126,9 @@ Duraklatılmış işi devam ettirir (aksi durumda `409`).
 ### `POST /api/jobs/{job_id}/cancel`
 Bitmemiş işi iptal eder (aksi durumda `409`).
 
+### `POST /api/jobs/{job_id}/stop-recording`
+Aktif canlı yayın kaydını (`status="recording"`) dosyayı bozmadan düzgünce sonlandırıp `completed` durumuna geçirir.
+
 ### `POST /api/jobs/{job_id}/retry`
 Mevcut işin seçenekleriyle yeni bir indirme işi kuyruğa ekler (`202 Accepted`).
 

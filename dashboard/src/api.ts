@@ -325,9 +325,11 @@ export interface MediaInfo {
   authReason: string | null;
   domain?: string | null;
   watermarkWarning: string | null;
+  liveStatus?: 'none' | 'is_live' | 'is_upcoming' | 'post_live' | 'was_live';
+  releaseTimestamp?: number | null;
 }
 
-export type DownloadMode = 'video' | 'audio' | 'image' | 'thumbnail' | 'subtitle' | 'clip' | 'best';
+export type DownloadMode = 'video' | 'audio' | 'image' | 'thumbnail' | 'subtitle' | 'clip' | 'live' | 'best';
 
 export interface DownloadOptionsInput {
   mode: DownloadMode;
@@ -353,6 +355,10 @@ export interface DownloadOptionsInput {
   sponsorblockCategories?: string[];
   playlistRange?: string | null;
   slideshowToVideo?: boolean;
+  liveFromStart?: boolean;
+  waitForStart?: boolean;
+  maxDurationSec?: number | null;
+  splitEveryMin?: number | null;
 }
 
 export interface SubscriptionRecord {
@@ -525,6 +531,7 @@ export interface OnboardingStatus {
 export const STATUS_LABELS: Record<string, string> = {
   queued: 'Kuyrukta',
   downloading: 'İndiriliyor',
+  recording: 'Kaydediliyor',
   processing: 'İşleniyor',
   paused: 'Duraklatıldı',
   waiting_retry: 'Yeniden denenecek',

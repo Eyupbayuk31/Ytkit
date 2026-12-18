@@ -90,6 +90,8 @@ class MediaInfoResponse(BaseModel):
     authReason: str | None = None
     domain: str | None = None
     watermarkWarning: str | None = None
+    liveStatus: Literal["none", "is_live", "is_upcoming", "post_live", "was_live"] = "none"
+    releaseTimestamp: int | None = None
 
 
 class InfoRequest(BaseModel):
@@ -119,7 +121,7 @@ class InfoItemsRequest(BaseModel):
 
 
 class DownloadOptions(BaseModel):
-    mode: Literal["video", "audio", "image", "thumbnail", "subtitle", "clip", "best"] = "video"
+    mode: Literal["video", "audio", "image", "thumbnail", "subtitle", "clip", "live", "best"] = "video"
     quality: str = "best"
     formatId: str | None = None
     container: Literal["mp4", "mkv", "webm"] = "mp4"
@@ -151,6 +153,10 @@ class DownloadOptions(BaseModel):
     targetFolder: str | None = None
     filenameTemplate: str | None = None
     postProcess: list[str] = Field(default_factory=list)
+    liveFromStart: bool = False
+    waitForStart: bool = False
+    maxDurationSec: int | None = Field(default=None, ge=10)
+    splitEveryMin: int | None = Field(default=None, ge=1)
 
 
 JobSource = Literal["panel", "extension", "clipboard", "subscription", "cli", "import", "api"]

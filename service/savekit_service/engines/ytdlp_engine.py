@@ -346,6 +346,15 @@ class YtDlpEngine:
         if platform == "tiktok" and has_watermark_only and not has_non_watermark:
             watermark_warning = "Filigransız kaynak bulunamadı; video filigranlı indirilecek."
 
+        raw_live = str(info.get("live_status") or "").lower()
+        if raw_live in ("is_live", "is_upcoming", "post_live", "was_live"):
+            live_status = raw_live
+        elif info.get("is_live"):
+            live_status = "is_live"
+        else:
+            live_status = "none"
+        release_ts = info.get("release_timestamp")
+
         return MediaInfoResponse(
             url=info.get("webpage_url") or url,
             platform=platform,
@@ -363,6 +372,8 @@ class YtDlpEngine:
             chapters=chapters,
             items=items,
             watermarkWarning=watermark_warning,
+            liveStatus=live_status,  # type: ignore[arg-type]
+            releaseTimestamp=int(release_ts) if release_ts is not None else None,
         )
 
     def extract_items_page(
@@ -544,6 +555,21 @@ class YtDlpEngine:
             opts["postprocessors"].append(
                 {"key": "FFmpegSubtitlesConvertor", "format": options.subtitleFormat}
             )
+        elif options.mode == "live":
+            # F20: Live stream recording (DVR) with crash-safe MPEG-TS framing
+            opts["hls_use_mpegts"] = True
+            opts["merge_output_format"] = options.container
+            if options.liveFromStart:
+                opts["live_from_start"] = True
+            if options.waitForStart:
+                opts["wait_for_video"] = (5, 30)
+            if options.maxDurationSec:
+                opts["external_downloader_args"] = {"ffmpeg_i": ["-t", str(int(options.maxDurationSec))]}
+            if options.splitEveryMin:
+                opts["external_downloader_args"] = {
+                    **(opts.get("external_downloader_args") or {}),
+                    "ffmpeg": ["-f", "segment", "-segment_time", str(int(options.splitEveryMin) * 60), "-reset_timestamps", "1"],
+                }
         else:
             opts["merge_output_format"] = options.container
             audio_args = build_audio_postprocess_args(
