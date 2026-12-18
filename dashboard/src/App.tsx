@@ -55,8 +55,9 @@ import { SchedulePage } from './pages/SchedulePage';
 import { ImportExportPage } from './pages/ImportExport';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
 import { LibraryPage } from './pages/LibraryPage';
+import { ConvertPage } from './pages/ConvertPage';
 
-type PageKey = 'queue' | 'history' | 'library' | 'rules' | 'schedule' | 'import' | 'subscriptions' | 'platforms' | 'settings' | 'system' | 'logs';
+type PageKey = 'queue' | 'history' | 'library' | 'convert' | 'rules' | 'schedule' | 'import' | 'subscriptions' | 'platforms' | 'settings' | 'system' | 'logs';
 
 const ACTIVE_STATUSES = ['queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth'];
 /** How long a just-finished job stays in the queue showing its drawn check mark. */
@@ -662,6 +663,7 @@ export function App() {
     { key: 'queue', label: 'Kuyruk', icon: Download, badge: activeJobs.length },
     { key: 'history', label: 'Geçmiş', icon: History },
     { key: 'library', label: 'Kütüphane', icon: FolderOpen },
+    { key: 'convert', label: 'Dönüştür', icon: RefreshCw },
     { key: 'rules', label: 'Kurallar', icon: ListChecks },
     { key: 'schedule', label: 'Zamanlama', icon: Activity },
     { key: 'import', label: 'İçe / Dışa Aktar', icon: FolderOpen },
@@ -1169,6 +1171,14 @@ export function App() {
 
               {page === 'library' && (
                 <LibraryPage
+                  onRefreshAll={refreshAll}
+                  showNotice={showNotice}
+                  showError={showError}
+                />
+              )}
+
+              {page === 'convert' && (
+                <ConvertPage
                   onRefreshAll={refreshAll}
                   showNotice={showNotice}
                   showError={showError}

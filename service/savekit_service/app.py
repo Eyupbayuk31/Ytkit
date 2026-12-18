@@ -33,6 +33,16 @@ from .config import (
     format_settings_validation_errors,
     merge_settings_patch,
 )
+from .converter import (
+    BUILTIN_RECIPES,
+    batch_process_images,
+    detect_hwaccel_encoders,
+    merge_bilingual_srt,
+    run_convert_recipe,
+    shift_srt_timestamps,
+    srt_to_vtt,
+    transcribe_local_to_srt,
+)
 from .cookies import EphemeralCookieVault
 from .db import Database
 from .engines.fake_engine import FakeEngineRouter
@@ -267,6 +277,34 @@ class AudioTagsUpdateRequest(BaseModel):
 class LibraryRedownloadRequest(BaseModel):
     quality: str = "best"
     mode: str = "video"
+
+
+class ConvertRequest(BaseModel):
+    inputs: list[str]
+    recipe: str
+    params: dict[str, Any] = {}
+    outputDir: str | None = None
+
+
+class SubtitleToolRequest(BaseModel):
+    action: str  # "shift" | "to_vtt" | "merge_bilingual"
+    srtText: str
+    secondarySrtText: str | None = None
+    offsetMs: int = 0
+
+
+class ImageBatchToolRequest(BaseModel):
+    inputs: list[str]
+    targetFormat: str = "jpg"
+    stripExif: bool = True
+    maxWidth: int | None = None
+    quality: int = 88
+
+
+class TranscribeToolRequest(BaseModel):
+    inputId: str
+    modelSize: str = "base"
+    language: str | None = None
 
 
 def create_app(config: ServiceConfig | None = None) -> FastAPI:
@@ -1722,6 +1760,174 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
         return await asyncio.to_thread(library.activity_stats, range_key)
+
+    # ── F18 & F28: Converter pipeline, hwaccel & media tools ───────────────
+
+    def _resolve_local_media_inputs(ids_or_paths: list[str]) -> list[Path]:
+        resolved: list[Path] = []
+        for raw in ids_or_paths:
+            item = db.get_library_item(raw)
+            if item and item.get("path"):
+                resolved.append(Path(item["path"]))
+                continue
+            job = db.get_job(raw)
+            if job and job.get("outputPath"):
+                resolved.append(Path(job["outputPath"]))
+                continue
+            resolved.append(Path(raw))
+        return resolved
+
+    @app.get("/api/convert/recipes")
+    async def get_convert_recipes(_: str = Depends(require_token)) -> dict[str, Any]:
+        return {
+            "builtin": BUILTIN_RECIPES,
+            "custom": db.get_settings().customRecipes,
+        }
+
+    @app.get("/api/convert/hwaccel")
+    async def get_convert_hwaccel(_: str = Depends(require_token)) -> dict[str, Any]:
+        return await asyncio.to_thread(detect_hwaccel_encoders, ffmpeg.ffmpeg_path())
+
+    @app.post("/api/convert", status_code=status.HTTP_202_ACCEPTED)
+    async def post_convert_job(
+        body: ConvertRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        if body.recipe not in BUILTIN_RECIPES:
+            raise HTTPException(status_code=400, detail=f"Bilinmeyen dönüştürme tarifi: {body.recipe}")
+        if not body.inputs:
+            raise HTTPException(status_code=400, detail="En az bir girdi seçilmelidir.")
+
+        settings = db.get_settings()
+        root = Path(settings.downloadDir).expanduser().resolve()
+        input_paths = _resolve_local_media_inputs(body.inputs)
+        # Validate path containment synchronously before queueing
+        from .trash import ensure_inside_root
+
+        try:
+            for p in input_paths:
+                ensure_inside_root(p, root)
+                if not p.exists():
+                    raise FileNotFoundError(f"Girdi dosyası bulunamadı: {p.name}")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        job_id = f"conv_{uuid.uuid4().hex[:10]}"
+        params = dict(body.params)
+        params.setdefault("hwaccel", settings.hwaccel)
+        job = db.create_job(
+            job_id=job_id,
+            url=f"local://convert/{body.recipe}",
+            platform="local",
+            options={"mode": "convert", "recipe": body.recipe, "params": params},
+            title=f"{input_paths[0].stem} → {body.recipe}",
+            source="panel",
+        )
+        ws_manager.broadcast_threadsafe({"type": "job.created", "job": job})
+
+        def _run_conv() -> None:
+            try:
+                db.update_job(job_id, status="processing", stage="processing", engine="ffmpeg")
+                res = run_convert_recipe(
+                    ffmpeg=ffmpeg,
+                    inputs=input_paths,
+                    allowed_root=root,
+                    recipe=body.recipe,
+                    params=params,
+                    output_dir=Path(body.outputDir) if body.outputDir else None,
+                    progress_cb=lambda upd: ws_manager.broadcast_threadsafe(
+                        {"type": "job.progress", "jobId": job_id, "status": "processing", **upd}
+                    ),
+                )
+                done = db.update_job(
+                    job_id,
+                    status="completed",
+                    stage="completed",
+                    progress=100.0,
+                    engine="ffmpeg",
+                    outputPath=res["outputPath"],
+                    outputFiles=res["files"],
+                    completedAt=datetime.now(timezone.utc).isoformat(),
+                )
+                if done:
+                    library.index_job(done)
+                ws_manager.broadcast_threadsafe({"type": "job.completed", "jobId": job_id, "job": done})
+            except Exception as exc:
+                failed = db.update_job(job_id, status="failed", stage="failed", error=str(exc))
+                ws_manager.broadcast_threadsafe({"type": "job.failed", "jobId": job_id, "error": str(exc), "job": failed})
+
+        jobs._executor.submit(_run_conv)
+        return {"job": job}
+
+    @app.post("/api/tools/subtitles")
+    async def post_tools_subtitles(
+        body: SubtitleToolRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        if body.action == "shift":
+            return {"result": shift_srt_timestamps(body.srtText, body.offsetMs), "format": "srt"}
+        if body.action == "to_vtt":
+            return {"result": srt_to_vtt(body.srtText), "format": "vtt"}
+        if body.action == "merge_bilingual":
+            if not body.secondarySrtText:
+                raise HTTPException(status_code=400, detail="İki dilli birleştirme için ikinci SRT metni gereklidir.")
+            return {"result": merge_bilingual_srt(body.srtText, body.secondarySrtText), "format": "srt"}
+        raise HTTPException(status_code=400, detail="Desteklenmeyen altyazı işlemi.")
+
+    @app.post("/api/tools/images")
+    async def post_tools_images(
+        body: ImageBatchToolRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        root = Path(db.get_settings().downloadDir).expanduser().resolve()
+        paths = _resolve_local_media_inputs(body.inputs)
+        try:
+            outputs = await asyncio.to_thread(
+                batch_process_images,
+                inputs=paths,
+                allowed_root=root,
+                target_format=body.targetFormat,
+                strip_exif=body.stripExif,
+                max_width=body.maxWidth,
+                quality=body.quality,
+            )
+            return {"outputs": outputs, "count": len(outputs)}
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/tools/transcribe")
+    async def post_tools_transcribe(
+        body: TranscribeToolRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        settings = db.get_settings()
+        if not settings.experimentalTranscription:
+            raise HTTPException(
+                status_code=400,
+                detail="Yerel transkripsiyon deneysel özelliği Ayarlar'dan etkinleştirilmelidir.",
+            )
+        root = Path(settings.downloadDir).expanduser().resolve()
+        paths = _resolve_local_media_inputs([body.inputId])
+        if not paths:
+            raise HTTPException(status_code=404, detail="Girdi dosyası bulunamadı.")
+        try:
+            return await asyncio.to_thread(
+                transcribe_local_to_srt,
+                input_path=paths[0],
+                allowed_root=root,
+                model_size=body.modelSize,
+                language=body.language,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ── F32.6: Full-text library search (SQLite FTS5) ──────────────────────
 

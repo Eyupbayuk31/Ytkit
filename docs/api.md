@@ -305,6 +305,24 @@ Kütüphanenin toplam, platform, tür ve yükleyen bazlı disk kullanımını ve
 ### `GET /api/stats/activity`
 Seçilen aralıkta (`?range=7d|30d|1y`) gün bazında gerçek tamamlanan indirme adedi ve bayt toplamını döner.
 
+### `GET /api/convert/recipes`
+Yerleşik beyaz listeli FFmpeg dönüştürme tariflerini ve kullanıcı özel tariflerini döner.
+
+### `GET /api/convert/hwaccel`
+Sistemdeki kullanılabilir donanım H.264 kodlayıcılarını (`h264_nvenc`, `h264_qsv`, `h264_amf`) döner.
+
+### `POST /api/convert`
+İndirme klasöründeki yerel medya dosyaları için beyaz listeli FFmpeg dönüştürme işi başlatır (`inputs`, `recipe`, `params`, `outputDir`).
+
+### `POST /api/tools/subtitles`
+SRT altyazı zaman kaydırma (`shift`), VTT dönüşümü (`to_vtt`) ve iki dilli birleştirme (`merge_bilingual`) yapar.
+
+### `POST /api/tools/images`
+İndirme klasöründeki görselleri Pillow ile toplu olarak JPG/PNG/WebP'ye çevirir, EXIF meta verisini temizler ve isteğe bağlı yeniden boyutlandırır.
+
+### `POST /api/tools/transcribe`
+`experimentalTranscription` ayarı açıkken opsiyonel yerel `faster-whisper` ile çevrimdışı `.srt` transkripsiyonu üretir.
+
 ### `GET /api/library/search`
 SQLite FTS5 tam metin indeksiyle geçmiş işlerde başlık, yükleyen ve etiket araması yapar (`?q=&tag=&platform=&limit=100`).
 
