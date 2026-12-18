@@ -641,6 +641,7 @@ class Database:
     # ── F32.1: Subscriptions ───────────────────────────────────────────────
 
     def _row_to_subscription(self, row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "id": row["id"],
             "url": row["url"],
@@ -652,6 +653,8 @@ class Database:
             "filters": json.loads(row["filters_json"]) if row["filters_json"] else {},
             "preset": row["preset"],
             "enabled": bool(row["enabled"]),
+            "recordLive": bool(row["record_live"]) if "record_live" in keys else False,
+            "keepLast": int(row["keep_last"]) if ("keep_last" in keys and row["keep_last"] is not None) else None,
             "createdAt": row["created_at"],
         }
 
@@ -709,6 +712,8 @@ class Database:
             "filters": "filters_json",
             "preset": "preset",
             "enabled": "enabled",
+            "recordLive": "record_live",
+            "keepLast": "keep_last",
         }
         sets: list[str] = []
         vals: list[Any] = []
@@ -718,7 +723,7 @@ class Database:
                 continue
             if key == "filters" and not isinstance(value, str):
                 value = json.dumps(value or {}, ensure_ascii=False)
-            elif key == "enabled":
+            elif key in ("enabled", "recordLive"):
                 value = 1 if value else 0
             sets.append(f"{col} = ?")
             vals.append(value)
@@ -809,3 +814,350 @@ class Database:
                 (utc_now_iso(), token_id),
             )
         return cur.rowcount > 0
+
+    def list_subscription_items(self, sub_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            seen_rows = conn.execute(
+                "SELECT media_id, seen_at FROM subscription_seen WHERE subscription_id = ? ORDER BY seen_at DESC LIMIT ?",
+                (sub_id, limit),
+            ).fetchall()
+            job_rows = conn.execute(
+                "SELECT id, media_id, title, url, status, created_at FROM jobs WHERE subscription_id = ? ORDER BY created_at DESC LIMIT ?",
+                (sub_id, limit),
+            ).fetchall()
+        jobs_by_mid = {str(r["media_id"]): dict(r) for r in job_rows if r["media_id"]}
+        out: list[dict[str, Any]] = []
+        for r in seen_rows:
+            mid = str(r["media_id"])
+            j = jobs_by_mid.get(mid)
+            out.append(
+                {
+                    "mediaId": mid,
+                    "seenAt": r["seen_at"],
+                    "jobId": j["id"] if j else None,
+                    "title": j["title"] if j else None,
+                    "status": j["status"] if j else "seen",
+                }
+            )
+        return out
+
+    # ── F17: Library index & FTS5 ──────────────────────────────────────────
+
+    def _row_to_library_item(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "jobId": row["job_id"],
+            "path": row["path"],
+            "platform": row["platform"],
+            "mediaId": row["media_id"],
+            "url": row["url"],
+            "title": row["title"],
+            "uploader": row["uploader"],
+            "uploadDate": row["upload_date"],
+            "mediaType": row["media_type"],
+            "ext": row["ext"],
+            "size": int(row["size"]) if row["size"] is not None else 0,
+            "duration": float(row["duration"]) if row["duration"] is not None else None,
+            "width": int(row["width"]) if row["width"] is not None else None,
+            "height": int(row["height"]) if row["height"] is not None else None,
+            "vcodec": row["vcodec"],
+            "acodec": row["acodec"],
+            "hashQuick": row["hash_quick"],
+            "hashFull": row["hash_full"],
+            "tags": json.loads(row["tags"]) if row["tags"] else [],
+            "favorite": bool(row["favorite"]),
+            "rating": int(row["rating"]) if row["rating"] is not None else None,
+            "addedAt": row["added_at"],
+            "lastSeenAt": row["last_seen_at"],
+            "missing": bool(row["missing"]),
+        }
+
+    def upsert_library_item(
+        self,
+        *,
+        item_id: str,
+        job_id: str | None,
+        path: str,
+        platform: str | None,
+        media_id: str | None,
+        url: str | None,
+        title: str | None,
+        uploader: str | None,
+        upload_date: str | None,
+        media_type: str | None,
+        ext: str | None,
+        size: int,
+        duration: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        vcodec: str | None = None,
+        acodec: str | None = None,
+        hash_quick: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        tags_json = json.dumps(tags or [], ensure_ascii=False)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO library_items (
+                    id, job_id, path, platform, media_id, url, title, uploader, upload_date,
+                    media_type, ext, size, duration, width, height, vcodec, acodec,
+                    hash_quick, tags, added_at, last_seen_at, missing
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                ON CONFLICT(path) DO UPDATE SET
+                    job_id = COALESCE(excluded.job_id, library_items.job_id),
+                    platform = COALESCE(excluded.platform, library_items.platform),
+                    media_id = COALESCE(excluded.media_id, library_items.media_id),
+                    url = COALESCE(excluded.url, library_items.url),
+                    title = COALESCE(excluded.title, library_items.title),
+                    uploader = COALESCE(excluded.uploader, library_items.uploader),
+                    media_type = excluded.media_type,
+                    ext = excluded.ext,
+                    size = excluded.size,
+                    duration = COALESCE(excluded.duration, library_items.duration),
+                    width = COALESCE(excluded.width, library_items.width),
+                    height = COALESCE(excluded.height, library_items.height),
+                    vcodec = COALESCE(excluded.vcodec, library_items.vcodec),
+                    acodec = COALESCE(excluded.acodec, library_items.acodec),
+                    hash_quick = COALESCE(excluded.hash_quick, library_items.hash_quick),
+                    last_seen_at = excluded.last_seen_at,
+                    missing = 0
+                """,
+                (
+                    item_id,
+                    job_id,
+                    path,
+                    platform,
+                    media_id,
+                    url,
+                    title,
+                    uploader,
+                    upload_date,
+                    media_type,
+                    ext,
+                    int(size),
+                    duration,
+                    width,
+                    height,
+                    vcodec,
+                    acodec,
+                    hash_quick,
+                    tags_json,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM library_items WHERE path = ?", (path,)).fetchone()
+            conn.execute("DELETE FROM library_fts WHERE item_id = ?", (row["id"],))
+            conn.execute(
+                "INSERT INTO library_fts (item_id, title, uploader, tags) VALUES (?, ?, ?, ?)",
+                (row["id"], row["title"] or "", row["uploader"] or "", row["tags"] or ""),
+            )
+        return self._row_to_library_item(row)
+
+    def get_library_item(self, item_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM library_items WHERE id = ?", (item_id,)).fetchone()
+        return self._row_to_library_item(row) if row else None
+
+    def get_library_item_by_path(self, path: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM library_items WHERE path = ?", (path,)).fetchone()
+        return self._row_to_library_item(row) if row else None
+
+    def list_library_items(
+        self,
+        *,
+        query: str | None = None,
+        platform: str | None = None,
+        media_type: str | None = None,
+        uploader: str | None = None,
+        tag: str | None = None,
+        favorite: bool | None = None,
+        min_duration: float | None = None,
+        sort: str = "added",
+        order: str = "desc",
+        offset: int = 0,
+        limit: int = 100,
+        include_missing: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_missing:
+            clauses.append("missing = 0")
+        q = (query or "").strip()
+        if q:
+            tokens = [tok.replace('"', "") for tok in q.split() if tok.strip()]
+            fts_expr = " ".join(f'"{t}"*' for t in tokens if t)
+            if fts_expr:
+                clauses.append("id IN (SELECT item_id FROM library_fts WHERE library_fts MATCH ?)")
+                params.append(fts_expr)
+        if platform and platform != "all":
+            clauses.append("platform = ?")
+            params.append(platform)
+        if media_type and media_type != "all":
+            clauses.append("media_type = ?")
+            params.append(media_type)
+        if uploader:
+            clauses.append("uploader LIKE ?")
+            params.append(f"%{uploader}%")
+        if tag:
+            clauses.append("tags LIKE ?")
+            params.append(f'%"{tag.strip()}"%')
+        if favorite is True:
+            clauses.append("favorite = 1")
+        if min_duration is not None:
+            clauses.append("duration >= ?")
+            params.append(float(min_duration))
+
+        sort_map = {"added": "added_at", "title": "title", "size": "size", "duration": "duration"}
+        sort_col = sort_map.get(sort, "added_at")
+        sort_dir = "ASC" if order.lower() == "asc" else "DESC"
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM library_items {where} ORDER BY {sort_col} {sort_dir} LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_library_item(r) for r in rows]
+
+    def library_facets(self) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            plats = conn.execute(
+                "SELECT COALESCE(platform, 'local') AS k, COUNT(*) AS c FROM library_items WHERE missing = 0 GROUP BY k ORDER BY c DESC"
+            ).fetchall()
+            types = conn.execute(
+                "SELECT COALESCE(media_type, 'other') AS k, COUNT(*) AS c FROM library_items WHERE missing = 0 GROUP BY k ORDER BY c DESC"
+            ).fetchall()
+            uploaders = conn.execute(
+                "SELECT uploader AS k, COUNT(*) AS c FROM library_items WHERE missing = 0 AND uploader IS NOT NULL AND uploader != '' GROUP BY k ORDER BY c DESC LIMIT 30"
+            ).fetchall()
+            tag_rows = conn.execute("SELECT tags FROM library_items WHERE missing = 0 AND tags IS NOT NULL").fetchall()
+        tag_counts: dict[str, int] = {}
+        for r in tag_rows:
+            try:
+                for t in json.loads(r["tags"] or "[]"):
+                    ts = str(t).strip()
+                    if ts:
+                        tag_counts[ts] = tag_counts.get(ts, 0) + 1
+            except Exception:
+                pass
+        return {
+            "platforms": {str(r["k"]): int(r["c"]) for r in plats},
+            "types": {str(r["k"]): int(r["c"]) for r in types},
+            "uploaders": {str(r["k"]): int(r["c"]) for r in uploaders},
+            "tags": dict(sorted(tag_counts.items(), key=lambda kv: kv[1], reverse=True)[:50]),
+        }
+
+    def update_library_item(self, item_id: str, **fields: Any) -> dict[str, Any] | None:
+        col_map = {"title": "title", "tags": "tags", "favorite": "favorite", "rating": "rating"}
+        sets: list[str] = []
+        vals: list[Any] = []
+        for k, v in fields.items():
+            col = col_map.get(k)
+            if not col:
+                continue
+            if k == "tags" and not isinstance(v, str):
+                v = json.dumps(v or [], ensure_ascii=False)
+            elif k == "favorite":
+                v = 1 if v else 0
+            sets.append(f"{col} = ?")
+            vals.append(v)
+        if not sets:
+            return self.get_library_item(item_id)
+        vals.append(item_id)
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE library_items SET {', '.join(sets)} WHERE id = ?", vals)
+            row = conn.execute("SELECT * FROM library_items WHERE id = ?", (item_id,)).fetchone()
+            if row is not None:
+                conn.execute("DELETE FROM library_fts WHERE item_id = ?", (item_id,))
+                conn.execute(
+                    "INSERT INTO library_fts (item_id, title, uploader, tags) VALUES (?, ?, ?, ?)",
+                    (item_id, row["title"] or "", row["uploader"] or "", row["tags"] or ""),
+                )
+        return self._row_to_library_item(row) if row else None
+
+    def delete_library_item(self, item_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM library_fts WHERE item_id = ?", (item_id,))
+            cur = conn.execute("DELETE FROM library_items WHERE id = ?", (item_id,))
+        return cur.rowcount > 0
+
+    def mark_unseen_library_missing(self, seen_paths: set[str]) -> int:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT id, path FROM library_items WHERE missing = 0").fetchall()
+            to_mark = [r["id"] for r in rows if r["path"] not in seen_paths]
+            if to_mark:
+                conn.executemany("UPDATE library_items SET missing = 1 WHERE id = ?", [(i,) for i in to_mark])
+        return len(to_mark)
+
+    def list_activity_since(self, since_iso: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT substr(COALESCE(completed_at, updated_at, created_at), 1, 10) AS day,
+                       COUNT(*) AS cnt,
+                       SUM(COALESCE(total_bytes, downloaded_bytes, 0)) AS total_bytes
+                FROM jobs
+                WHERE status = 'completed'
+                  AND COALESCE(completed_at, updated_at, created_at) >= ?
+                GROUP BY day
+                ORDER BY day ASC
+                """,
+                (since_iso,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ── F24 & F21.8: Speed samples & SponsorBlock stats ────────────────────
+
+    def record_speed_sample(self, job_id: str, speed_bps: float) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO job_speed_samples (job_id, sampled_at, speed_bps) VALUES (?, ?, ?)",
+                (job_id, utc_now_iso(), float(speed_bps)),
+            )
+
+    def list_speed_samples(self, job_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT sampled_at, speed_bps FROM job_speed_samples WHERE job_id = ? ORDER BY id DESC LIMIT ?",
+                (job_id, limit),
+            ).fetchall()
+        return [{"sampledAt": r["sampled_at"], "speedBps": float(r["speed_bps"])} for r in reversed(rows)]
+
+    def prune_speed_samples(self, cutoff_iso: str) -> int:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM job_speed_samples WHERE sampled_at < ?", (cutoff_iso,))
+        return cur.rowcount
+
+    def record_sponsorblock_skip(self, *, count: int = 1, seconds: float = 0.0) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sponsorblock_stats (id, skipped_count, skipped_seconds, updated_at)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    skipped_count = skipped_count + excluded.skipped_count,
+                    skipped_seconds = skipped_seconds + excluded.skipped_seconds,
+                    updated_at = excluded.updated_at
+                """,
+                (max(0, int(count)), max(0.0, float(seconds)), now),
+            )
+            row = conn.execute("SELECT * FROM sponsorblock_stats WHERE id = 1").fetchone()
+        return {
+            "skippedCount": int(row["skipped_count"]),
+            "skippedSeconds": round(float(row["skipped_seconds"]), 2),
+            "updatedAt": row["updated_at"],
+        }
+
+    def get_sponsorblock_stats(self) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM sponsorblock_stats WHERE id = 1").fetchone()
+        if not row:
+            return {"skippedCount": 0, "skippedSeconds": 0.0, "updatedAt": None}
+        return {
+            "skippedCount": int(row["skipped_count"]),
+            "skippedSeconds": round(float(row["skipped_seconds"]), 2),
+            "updatedAt": row["updated_at"],
+        }

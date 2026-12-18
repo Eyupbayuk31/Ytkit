@@ -54,8 +54,9 @@ import { RulesPage } from './pages/RulesPage';
 import { SchedulePage } from './pages/SchedulePage';
 import { ImportExportPage } from './pages/ImportExport';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
+import { LibraryPage } from './pages/LibraryPage';
 
-type PageKey = 'queue' | 'history' | 'rules' | 'schedule' | 'import' | 'subscriptions' | 'platforms' | 'settings' | 'system' | 'logs';
+type PageKey = 'queue' | 'history' | 'library' | 'rules' | 'schedule' | 'import' | 'subscriptions' | 'platforms' | 'settings' | 'system' | 'logs';
 
 const ACTIVE_STATUSES = ['queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth'];
 /** How long a just-finished job stays in the queue showing its drawn check mark. */
@@ -660,6 +661,7 @@ export function App() {
   const navItems: Array<{ key: PageKey; label: string; icon: typeof Download; badge?: number }> = [
     { key: 'queue', label: 'Kuyruk', icon: Download, badge: activeJobs.length },
     { key: 'history', label: 'Geçmiş', icon: History },
+    { key: 'library', label: 'Kütüphane', icon: FolderOpen },
     { key: 'rules', label: 'Kurallar', icon: ListChecks },
     { key: 'schedule', label: 'Zamanlama', icon: Activity },
     { key: 'import', label: 'İçe / Dışa Aktar', icon: FolderOpen },
@@ -1159,6 +1161,14 @@ export function App() {
                 <SubscriptionsPage
                   settings={settings}
                   onSettingsChanged={setSettings}
+                  onRefreshAll={refreshAll}
+                  showNotice={showNotice}
+                  showError={showError}
+                />
+              )}
+
+              {page === 'library' && (
+                <LibraryPage
                   onRefreshAll={refreshAll}
                   showNotice={showNotice}
                   showError={showError}

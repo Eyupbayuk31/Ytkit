@@ -41,6 +41,7 @@ from .engines.router import EngineRouter
 from .engines.runtime_manager import EngineRuntimeManager
 from .engines.ytdlp_engine import AuthRequiredError
 from .jobs import JobManager, JobStateError
+from .library import LibraryManager, read_audio_tags, write_audio_tags
 from .logging_setup import redact_sensitive_text, setup_logging
 from . import onboarding as onboarding_mod
 from .onboarding import OnboardingState
@@ -66,7 +67,7 @@ from .security import (
     require_token,
     validate_public_url,
 )
-from .subscriptions import SubscriptionManager
+from .subscriptions import SubscriptionManager, export_subscriptions_opml, parse_subscriptions_opml
 from .trash import send_to_trash
 from .updater import EngineUpdater
 from .uri_scheme import register_uri_scheme
@@ -243,6 +244,31 @@ class ApiTokenCreateRequest(BaseModel):
     scopes: list[str] = ["download"]
 
 
+class LibraryUpdateRequest(BaseModel):
+    title: str | None = None
+    tags: list[str] | None = None
+    favorite: bool | None = None
+    rating: int | None = None
+
+
+class DuplicatesResolveRequest(BaseModel):
+    keep: str
+    remove: list[str]
+
+
+class AudioTagsUpdateRequest(BaseModel):
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    year: str | None = None
+    genre: str | None = None
+
+
+class LibraryRedownloadRequest(BaseModel):
+    quality: str = "best"
+    mode: str = "video"
+
+
 def create_app(config: ServiceConfig | None = None) -> FastAPI:
     svc_config = config or ServiceConfig()
     log_file = setup_logging(svc_config.logs_dir)
@@ -273,6 +299,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         get_download_root=lambda: Path(db.get_settings().downloadDir),
         is_panel_focused=lambda: bool(focused_panels),
     )
+    library = LibraryManager(db=db, ffmpeg=ffmpeg, ws=ws_manager, thumbs_dir=svc_config.data_dir / "thumbs")
     jobs = JobManager(
         config=svc_config,
         db=db,
@@ -283,6 +310,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         auto_updater=updater.quick_auto_update_for_retry,
         notifier=notifier,
         is_updating=lambda: updater.is_updating,
+        on_job_completed=library.index_job,
     )
     updater._on_update_finished = jobs._dispatch
 
@@ -435,6 +463,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.clipboard_watcher = clipboard_watcher
     app.state.queue_scheduler = queue_scheduler
     app.state.subscriptions = subscriptions
+    app.state.library = library
     app.state.shutdown_callback = None
     app.state.log_file = log_file
     app.state.started_at = started_at
@@ -1455,6 +1484,244 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return result
+
+    @app.post("/api/subscriptions/{sub_id}/mark-all-seen")
+    async def mark_subscription_all_seen(
+        sub_id: str,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(subscriptions.mark_all_seen, sub_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/subscriptions/{sub_id}/items")
+    async def get_subscription_items(
+        sub_id: str,
+        limit: int = Query(default=100, ge=1, le=500),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        if not db.get_subscription(sub_id):
+            raise HTTPException(status_code=404, detail="Abonelik bulunamadı.")
+        return {"items": db.list_subscription_items(sub_id, limit=limit)}
+
+    @app.get("/api/subscriptions/export.opml")
+    async def export_subscriptions_opml_route(_: str = Depends(require_token)) -> Response:
+        xml_body = export_subscriptions_opml(db.list_subscriptions())
+        return Response(
+            content=xml_body,
+            media_type="application/xml; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="savekit-subscriptions.opml"'},
+        )
+
+    @app.post("/api/subscriptions/import")
+    async def import_subscriptions_opml_route(
+        file: UploadFile = File(...),
+        seed_existing: bool = Query(default=True, alias="seedExisting"),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        raw = await file.read()
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="OPML dosyası en fazla 5 MB olabilir.")
+        try:
+            entries = parse_subscriptions_opml(raw.decode("utf-8", errors="replace"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"OPML ayrıştırılamadı: {exc}") from exc
+        existing_urls = {s["url"] for s in db.list_subscriptions()}
+        created: list[dict[str, Any]] = []
+        skipped = 0
+        for ent in entries:
+            if ent["url"] in existing_urls:
+                skipped += 1
+                continue
+            try:
+                sub = await asyncio.to_thread(
+                    subscriptions.create,
+                    url=ent["url"],
+                    title=ent["title"],
+                    seed_existing=seed_existing,
+                )
+                existing_urls.add(sub["url"])
+                created.append(sub)
+            except ValueError:
+                skipped += 1
+        return {"imported": len(created), "skipped": skipped, "subscriptions": created}
+
+    # ── F17: Media Library (index, FTS5, facets, duplicates, tags, stats) ──
+
+    @app.get("/api/library")
+    async def list_library_route(
+        q: str | None = Query(default=None),
+        platform: str | None = Query(default=None),
+        media_type: str | None = Query(default=None, alias="type"),
+        uploader: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
+        favorite: bool | None = Query(default=None),
+        min_duration: float | None = Query(default=None, alias="minDuration"),
+        sort: str = Query(default="added", pattern="^(added|title|size|duration)$"),
+        order: str = Query(default="desc", pattern="^(asc|desc)$"),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=500),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        items = db.list_library_items(
+            query=q,
+            platform=platform,
+            media_type=media_type,
+            uploader=uploader,
+            tag=tag,
+            favorite=favorite,
+            min_duration=min_duration,
+            sort=sort,
+            order=order,
+            offset=offset,
+            limit=limit,
+        )
+        return {"items": items, "count": len(items), "offset": offset, "limit": limit}
+
+    @app.get("/api/library/facets")
+    async def get_library_facets(_: str = Depends(require_token)) -> dict[str, Any]:
+        return db.library_facets()
+
+    @app.post("/api/library/rescan")
+    async def rescan_library_route(_: str = Depends(require_token)) -> dict[str, Any]:
+        root = Path(db.get_settings().downloadDir)
+        return await asyncio.to_thread(library.rescan, root)
+
+    @app.get("/api/library/duplicates")
+    async def get_library_duplicates(_: str = Depends(require_token)) -> dict[str, Any]:
+        groups = await asyncio.to_thread(library.find_duplicates)
+        return {"groups": groups, "count": len(groups)}
+
+    @app.post("/api/library/duplicates/resolve")
+    async def resolve_library_duplicates(
+        body: DuplicatesResolveRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        root = Path(db.get_settings().downloadDir)
+        return await asyncio.to_thread(library.resolve_duplicates, body.keep, body.remove, root)
+
+    @app.patch("/api/library/{item_id}")
+    async def update_library_item_route(
+        item_id: str,
+        body: LibraryUpdateRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        patch = body.model_dump(exclude_none=True)
+        if "rating" in patch and not (1 <= int(patch["rating"]) <= 5):
+            raise HTTPException(status_code=422, detail="Puan 1 ile 5 arasında olmalıdır.")
+        item = db.update_library_item(item_id, **patch)
+        if not item:
+            raise HTTPException(status_code=404, detail="Kütüphane öğesi bulunamadı.")
+        return {"item": item}
+
+    @app.delete("/api/library/{item_id}")
+    async def delete_library_item_route(
+        item_id: str,
+        delete_file: bool = Query(default=False, alias="deleteFile"),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        item = db.get_library_item(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Kütüphane öğesi bulunamadı.")
+        trashed = False
+        if delete_file:
+            root = Path(db.get_settings().downloadDir)
+            try:
+                trashed = send_to_trash(Path(item["path"]), root)
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+        db.delete_library_item(item_id)
+        return {"deleted": True, "id": item_id, "trashed": trashed}
+
+    @app.get("/api/library/{item_id}/thumb")
+    async def get_library_item_thumb(
+        item_id: str,
+        _: str = Depends(require_token),
+    ):
+        item = db.get_library_item(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Kütüphane öğesi bulunamadı.")
+        thumb = await asyncio.to_thread(library.generate_thumbnail, item)
+        if not thumb or not thumb.exists():
+            raise HTTPException(status_code=404, detail="Küçük resim üretilemedi.")
+        return FileResponse(thumb, media_type="image/jpeg")
+
+    @app.post("/api/library/{item_id}/redownload", status_code=status.HTTP_202_ACCEPTED)
+    async def redownload_library_item(
+        item_id: str,
+        body: LibraryRedownloadRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        item = db.get_library_item(item_id)
+        if not item or not item.get("url"):
+            raise HTTPException(status_code=404, detail="Yeniden indirilecek kaynak URL bulunamadı.")
+        try:
+            clean_url = validate_public_url(str(item["url"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        from .models import DownloadOptions
+
+        req = DownloadRequest(
+            url=clean_url,
+            options=DownloadOptions(mode=body.mode, quality=body.quality, useArchive=False),  # type: ignore[arg-type]
+            force=True,
+            source="panel",
+        )
+        job = jobs.enqueue(req)
+        return {"job": job}
+
+    @app.get("/api/library/{item_id}/tags")
+    async def get_library_item_tags(
+        item_id: str,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        item = db.get_library_item(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Kütüphane öğesi bulunamadı.")
+        root = Path(db.get_settings().downloadDir)
+        try:
+            return await asyncio.to_thread(read_audio_tags, Path(item["path"]), root)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.put("/api/library/{item_id}/tags")
+    async def put_library_item_tags(
+        item_id: str,
+        body: AudioTagsUpdateRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        item = db.get_library_item(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Kütüphane öğesi bulunamadı.")
+        root = Path(db.get_settings().downloadDir)
+        try:
+            updated = await asyncio.to_thread(
+                write_audio_tags, Path(item["path"]), root, body.model_dump(exclude_none=True)
+            )
+            if body.title:
+                db.update_library_item(item_id, title=body.title)
+            return updated
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/stats/storage")
+    async def get_stats_storage(_: str = Depends(require_token)) -> dict[str, Any]:
+        root = Path(db.get_settings().downloadDir)
+        return await asyncio.to_thread(library.storage_stats, root)
+
+    @app.get("/api/stats/activity")
+    async def get_stats_activity(
+        range_key: str = Query(default="30d", alias="range", pattern="^(7d|30d|1y)$"),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(library.activity_stats, range_key)
 
     # ── F32.6: Full-text library search (SQLite FTS5) ──────────────────────
 

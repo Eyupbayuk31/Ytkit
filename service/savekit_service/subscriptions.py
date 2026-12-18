@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 from .db import Database
 from .engines.router import EngineRouter
@@ -167,3 +169,48 @@ class SubscriptionManager:
             if due:
                 results.append(self.check_one(sub["id"]))
         return results
+
+    def mark_all_seen(self, sub_id: str, *, max_items: int = 50) -> dict[str, Any]:
+        sub = self.db.get_subscription(sub_id)
+        if not sub:
+            raise FileNotFoundError("Abonelik bulunamadı.")
+        page = self.router.extract_items_page(sub["url"], offset=0, limit=max_items)
+        ids = [
+            str(it.get("id") or it.get("url"))
+            for it in (page.get("items") or [])
+            if it.get("id") or it.get("url")
+        ]
+        if ids:
+            self.db.mark_subscription_seen(sub_id, ids)
+            self.db.update_subscription(sub_id, lastItemId=ids[0], lastCheckedAt=datetime.now(timezone.utc).isoformat())
+        return {"id": sub_id, "markedCount": len(ids)}
+
+
+def export_subscriptions_opml(subs: list[dict[str, Any]]) -> str:
+    """Export subscriptions as YouTube-compatible OPML 2.0 XML (F16.3)."""
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<opml version="2.0">',
+        "  <head><title>SaveKit Abonelikleri</title></head>",
+        "  <body>",
+        '    <outline text="SaveKit" title="SaveKit">',
+    ]
+    for s in subs:
+        title = xml_escape(str(s.get("title") or s.get("url") or ""))
+        url = xml_escape(str(s.get("url") or ""))
+        lines.append(f'      <outline type="rss" text="{title}" title="{title}" xmlUrl="{url}" htmlUrl="{url}" />')
+    lines.extend(["    </outline>", "  </body>", "</opml>"])
+    return "\n".join(lines) + "\n"
+
+
+def parse_subscriptions_opml(xml_text: str) -> list[dict[str, str]]:
+    """Parse outline entries from an OPML XML file (YouTube Takeout compatible)."""
+    entries: list[dict[str, str]] = []
+    root = ET.fromstring(xml_text.strip())
+    for node in root.iter("outline"):
+        url = (node.attrib.get("htmlUrl") or node.attrib.get("xmlUrl") or "").strip()
+        if not url:
+            continue
+        title = (node.attrib.get("title") or node.attrib.get("text") or url).strip()
+        entries.append({"url": url, "title": title})
+    return entries

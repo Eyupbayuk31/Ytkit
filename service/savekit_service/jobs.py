@@ -94,6 +94,8 @@ class JobManager:
         notifier: DownloadNotifier | None = None,
         clock: Callable[[], float] = time.time,
         is_updating: Callable[[], bool] | None = None,
+        on_job_completed: Callable[[dict[str, Any]], Any] | None = None,
+        on_job_failed: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         self.notifier = notifier
         self.config = config
@@ -105,6 +107,8 @@ class JobManager:
         self.auto_updater = auto_updater
         self._clock = clock
         self._is_updating = is_updating or (lambda: False)
+        self._on_job_completed = on_job_completed
+        self._on_job_failed = on_job_failed
 
         settings = db.get_settings()
         self._max_concurrent = max(1, min(8, int(settings.maxConcurrent)))
@@ -684,6 +688,11 @@ class JobManager:
                 self._sync_parent_job(updated["parentId"])
             if updated and result.get("outputPath") and self.notifier:
                 self.notifier.completed(updated)
+            if updated and self._on_job_completed:
+                try:
+                    self._on_job_completed(updated)
+                except Exception as cb_exc:
+                    logger.debug("on_job_completed hook failed: %s", cb_exc)
             logger.info("Job %s completed via %s -> %s", job_id, result.get("engine"), result.get("outputPath"))
 
         except DownloadCancelledError as exc:
@@ -822,11 +831,15 @@ class JobManager:
                     self._cancel_events.pop(job_id, None)
                     self._pause_events.pop(job_id, None)
                     self._started.discard(job_id)
-                if self.notifier:
-                    final = self.db.get_job(job_id)
-                    if final and final.get("status") == "failed":
-                        self.notifier.failed(final)
                 final_check = self.db.get_job(job_id)
+                if final_check and final_check.get("status") == "failed":
+                    if self.notifier:
+                        self.notifier.failed(final_check)
+                    if self._on_job_failed:
+                        try:
+                            self._on_job_failed(final_check)
+                        except Exception as cb_exc:
+                            logger.debug("on_job_failed hook failed: %s", cb_exc)
                 if final_check and final_check.get("parentId") and final_check.get("status") in ("failed", "cancelled"):
                     self._sync_parent_job(final_check["parentId"])
             self._dispatch()

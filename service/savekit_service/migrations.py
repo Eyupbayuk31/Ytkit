@@ -142,11 +142,89 @@ def migrate_v5_subscriptions_fts_and_tokens(conn: sqlite3.Connection) -> None:
     )
 
 
+def migrate_v6_library_and_perf(conn: sqlite3.Connection) -> None:
+    """Create library_items + library_fts, job_speed_samples, sponsorblock_stats, and perf indexes (F17/F24)."""
+    # Add F16/F20 subscription columns if missing
+    sub_cols = {row[1] for row in conn.execute("PRAGMA table_info(subscriptions)").fetchall()}
+    if "record_live" not in sub_cols:
+        conn.execute("ALTER TABLE subscriptions ADD COLUMN record_live INTEGER NOT NULL DEFAULT 0")
+    if "keep_last" not in sub_cols:
+        conn.execute("ALTER TABLE subscriptions ADD COLUMN keep_last INTEGER")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS library_items (
+            id TEXT PRIMARY KEY,
+            job_id TEXT,
+            path TEXT NOT NULL UNIQUE,
+            platform TEXT,
+            media_id TEXT,
+            url TEXT,
+            title TEXT,
+            uploader TEXT,
+            upload_date TEXT,
+            media_type TEXT,
+            ext TEXT,
+            size INTEGER,
+            duration REAL,
+            width INTEGER,
+            height INTEGER,
+            vcodec TEXT,
+            acodec TEXT,
+            hash_quick TEXT,
+            hash_full TEXT,
+            tags TEXT,
+            favorite INTEGER NOT NULL DEFAULT 0,
+            rating INTEGER,
+            added_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            missing INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS library_fts USING fts5(
+            item_id UNINDEXED,
+            title,
+            uploader,
+            tags
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS job_speed_samples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            sampled_at TEXT NOT NULL,
+            speed_bps REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sponsorblock_stats (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            skipped_count INTEGER NOT NULL DEFAULT 0,
+            skipped_seconds REAL NOT NULL DEFAULT 0.0,
+            updated_at TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_platform ON jobs(platform)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_library_platform_media ON library_items(platform, media_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_library_hash_quick ON library_items(hash_quick)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_speed_samples_job ON job_speed_samples(job_id, sampled_at)")
+
+
 MIGRATIONS: list[tuple[int, MigrationFn]] = [
     (2, migrate_v2_job_fields),
     (3, migrate_v3_queue_engine_v2),
     (4, migrate_v4_rules_and_reorganize),
     (5, migrate_v5_subscriptions_fts_and_tokens),
+    (6, migrate_v6_library_and_perf),
 ]
 
 

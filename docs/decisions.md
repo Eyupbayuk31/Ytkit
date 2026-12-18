@@ -161,3 +161,9 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 - **Çevrimdışı E2E (`SAVEKIT_FAKE_ENGINE=1`):** `FakeEngineRouter` harici ağa çıkmadan deterministik metadata ve `.mp4` dosyası üretir; hem `pytest` (`test_f33_smoke_e2e.py`) hem Playwright (`dashboard/e2e/smoke.spec.ts`) bu modla servis + panel akışını doğrular.
 - **Yayın iş akışı (`.github/workflows/release.yml`):** `v*` etiketinde sürüm tutarlılığını kontrol eder, Windows kurulum dosyasını ve eklenti zip'ini üretir, SHA-256 özetini hem `.sha256` dosyası hem Release notu olarak yayınlar.
 - **Temizlik:** `HTTP_422_UNPROCESSABLE_CONTENT` geçişi ve `httpx2` geliştirme bağımlılığı ile `pytest` sıfır uyarıya indirildi; `installer/dist|build|output` `.gitignore`'a eklendi.
+
+## ADR-031: Medya Kütüphanesi Dizini, Hızlı Özet Yinelenen Tespiti, Mutagen Etiketleri ve OPML (F17)
+- **Göç v6 (`migrations.py`):** `library_items`, `library_fts` (FTS5), `job_speed_samples`, `sponsorblock_stats` tabloları ve sorgu dizinleri eklendi; `subscriptions` tablosuna `record_live` ve `keep_last` sütunları eklendi.
+- **Hızlı özet (`compute_quick_hash`):** Çok gigabaytlık video dosyalarında bile hızlı yinelenen tespiti için `boyut + ilk 1 MB + son 1 MB` SHA-256 özeti kullanılır; silme işlemleri daima `trash.send_to_trash` ile Geri Dönüşüm Kutusu'na gider.
+- **Yerel küçük resimler & etiketler:** Küçük resimler yalnızca yerel dosyadan ffmpeg/Pillow ile üretilip `data_dir/thumbs/` altında önbelleklenir; ses etiketleri saf Python `mutagen` ile indirme klasörü dışına çıkılmadan okunur/yazılır.
+- **OPML:** Abonelikler YouTube Takeout uyumlu OPML 2.0 XML olarak dışa/içe aktarılabilir.

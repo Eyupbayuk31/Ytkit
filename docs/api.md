@@ -254,6 +254,57 @@ Aboneliği ve görülen öğe kayıtlarını siler.
 ### `POST /api/subscriptions/{sub_id}/check-now`
 Aboneliği hemen denetler, arşivde veya görülenlerde olmayan yeni öğeleri kuyruğa ekler ve `subscription.checked` olayı yayınlar.
 
+### `POST /api/subscriptions/{sub_id}/mark-all-seen`
+Abonelikteki mevcut öğeleri indirmeden görüldü olarak işaretler.
+
+### `GET /api/subscriptions/{sub_id}/items`
+Aboneliğin son görülen öğelerini ve eşleşen indirme işlerini listeler.
+
+### `GET /api/subscriptions/export.opml`
+Tüm abonelikleri YouTube uyumlu OPML 2.0 XML olarak dışa aktarır.
+
+### `POST /api/subscriptions/import`
+OPML dosyasından toplu abonelik içe aktarır (`multipart/form-data`, `?seedExisting=true`).
+
+### `GET /api/library`
+`library_items` dizininde FTS5 tam metin arama, platform, tür, yükleyen, etiket, favori, minimum süre, sıralama ve sayfalama destekli kütüphane sorgusu döner.
+
+### `GET /api/library/facets`
+Kütüphanedeki platform, tür, yükleyen ve etiket sayılarını döner.
+
+### `POST /api/library/rescan`
+İndirme klasörünü tarayarak yeni medya dosyalarını kütüphaneye ekler ve silinenleri `missing=1` olarak işaretler.
+
+### `GET /api/library/duplicates`
+Aynı `platform+media_id` veya aynı hızlı içerik özeti (`hash_quick`) olan yinelenen dosya gruplarını ve tutulması önerilen en yüksek kaliteli öğeyi döner.
+
+### `POST /api/library/duplicates/resolve`
+Seçilen yinelenen dosyaları (`keep`, `remove`) yalnızca indirme klasörü içinde kalmak şartıyla Geri Dönüşüm Kutusu'na taşır.
+
+### `PATCH /api/library/{item_id}`
+Kütüphane öğesinin başlık, etiketler, favori veya puan (`1..5`) alanlarını günceller.
+
+### `DELETE /api/library/{item_id}`
+Kütüphane kaydını siler (`?deleteFile=true` iken dosyayı Geri Dönüşüm Kutusu'na taşır).
+
+### `GET /api/library/{item_id}/thumb`
+Öğe için yerel ffmpeg/Pillow ile üretilip önbelleklenen küçük resmi (`image/jpeg`) döner.
+
+### `POST /api/library/{item_id}/redownload`
+Kütüphane öğesinin kaynak URL'sini seçilen mod/kaliteyle yeniden kuyruğa ekler.
+
+### `GET /api/library/{item_id}/tags`
+Ses dosyasının ID3/MP4/Vorbis meta verilerini (`mutagen`) okur.
+
+### `PUT /api/library/{item_id}/tags`
+Ses dosyasının başlık, sanatçı, albüm, yıl ve tür etiketlerini (`mutagen`) günceller.
+
+### `GET /api/stats/storage`
+Kütüphanenin toplam, platform, tür ve yükleyen bazlı disk kullanımını ve en büyük 20 dosyayı döner.
+
+### `GET /api/stats/activity`
+Seçilen aralıkta (`?range=7d|30d|1y`) gün bazında gerçek tamamlanan indirme adedi ve bayt toplamını döner.
+
 ### `GET /api/library/search`
 SQLite FTS5 tam metin indeksiyle geçmiş işlerde başlık, yükleyen ve etiket araması yapar (`?q=&tag=&platform=&limit=100`).
 
