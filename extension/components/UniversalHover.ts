@@ -1,6 +1,7 @@
 import { openDownloadPopover } from './DownloadPopover';
 import { RuntimeBridge } from '../lib/adapterRuntime';
 import { detectDocumentTheme } from '../adapters/types';
+import { isHoverEnabledForHost } from '../lib/sync';
 
 /**
  * "Videoyu indir" pill that sits on the top edge of whatever video is under the pointer, on every
@@ -132,7 +133,7 @@ export class UniversalHoverController {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await this.refreshEnabled();
       chrome.storage.onChanged.addListener((changes) => {
-        if (changes.hoverButtonEnabled || changes.hoverBlockedDomains) {
+        if (changes.savekitSettings || changes.hoverButtonEnabled || changes.hoverBlockedDomains) {
           void this.refreshEnabled();
         }
       });
@@ -145,9 +146,8 @@ export class UniversalHoverController {
   }
 
   private async refreshEnabled(): Promise<void> {
-    const stored = await chrome.storage.local.get(['hoverButtonEnabled', 'hoverBlockedDomains']);
-    const blocked = new Set<string>((stored.hoverBlockedDomains as string[]) || []);
-    this.enabled = stored.hoverButtonEnabled !== false && !blocked.has(location.hostname);
+    const stored = await chrome.storage.local.get(['savekitSettings', 'hoverButtonEnabled', 'hoverBlockedDomains']);
+    this.enabled = isHoverEnabledForHost(stored, location.hostname);
     if (!this.enabled) this.hide();
   }
 

@@ -1,3 +1,5 @@
+import { readSponsorBlockFromStorage } from './sync';
+
 export type SponsorCategory =
   | 'sponsor'
   | 'selfpromo'
@@ -169,17 +171,14 @@ export class YouTubeSponsorSkipper {
 
   private async loadConfig(): Promise<void> {
     if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
-    const res = await chrome.storage.local.get(['sponsorblockConfig']);
-    if (res.sponsorblockConfig) {
-      this.config = { ...DEFAULT_SPONSORBLOCK_CONFIG, ...(res.sponsorblockConfig as Partial<SponsorBlockConfig>) };
-    }
+    const res = await chrome.storage.local.get(['savekitSettings', 'sponsorblockConfig']);
+    this.config = readSponsorBlockFromStorage(res);
     chrome.storage.onChanged.addListener((changes) => {
-      if (changes.sponsorblockConfig?.newValue) {
-        this.config = {
-          ...DEFAULT_SPONSORBLOCK_CONFIG,
-          ...(changes.sponsorblockConfig.newValue as Partial<SponsorBlockConfig>),
-        };
-        this.renderProgressMarkers();
+      if (changes.savekitSettings || changes.sponsorblockConfig) {
+        void chrome.storage.local.get(['savekitSettings', 'sponsorblockConfig']).then((next) => {
+          this.config = readSponsorBlockFromStorage(next);
+          this.renderProgressMarkers();
+        });
       }
     });
   }

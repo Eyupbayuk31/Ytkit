@@ -1,4 +1,5 @@
-import { DetectedStream, JobSummary, MediaInfo } from '../../lib/types';
+import { DownloadResult } from '../../lib/sync';
+import { DetectedStream, JobSummary, MediaInfo, UserSettings } from '../../lib/types';
 
 function sendMsg<T>(payload: Record<string, unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -42,8 +43,9 @@ async function init() {
   const currentUrl = tab?.url || '';
   const currentHost = currentUrl.startsWith('http') ? new URL(currentUrl).hostname : '';
 
-  // Load local quick settings & SponsorBlock stats
+  // Load unified settings (F29.1) & SponsorBlock stats
   const stored = await chrome.storage.local.get([
+    'savekitSettings',
     'hoverButtonEnabled',
     'hoverBlockedDomains',
     'savekitToken',
@@ -57,22 +59,31 @@ async function init() {
     const rem = secs % 60;
     sbStatsEl.textContent = mins > 0 ? `${mins} dk ${rem} sn (${sbStats.skippedCount || 0} atlama)` : `${secs} sn kazanıldı`;
   }
-  toggleHover.checked = stored.hoverButtonEnabled !== false;
-  const blockedDomains = new Set<string>((stored.hoverBlockedDomains as string[]) || []);
+  const unifiedSettings = (stored.savekitSettings as Partial<UserSettings> | undefined) || {};
+  toggleHover.checked =
+    unifiedSettings.hoverButtonEnabled !== undefined
+      ? unifiedSettings.hoverButtonEnabled
+      : stored.hoverButtonEnabled !== false;
+  const blockedDomains = new Set<string>(
+    unifiedSettings.hoverButtonDisabledDomains || (stored.hoverBlockedDomains as string[]) || [],
+  );
   const updateBlockLabel = () => {
     toggleSiteBlock.textContent = blockedDomains.has(currentHost) ? 'Bu sitede göster' : 'Bu sitede gizle';
   };
   updateBlockLabel();
 
   toggleHover.addEventListener('change', async () => {
-    await chrome.storage.local.set({ hoverButtonEnabled: toggleHover.checked });
+    await sendMsg({ type: 'SAVEKIT_PATCH_SETTINGS', patch: { hoverButtonEnabled: toggleHover.checked } }).catch(() => {});
   });
 
   toggleSiteBlock.addEventListener('click', async () => {
     if (!currentHost) return;
     if (blockedDomains.has(currentHost)) blockedDomains.delete(currentHost);
     else blockedDomains.add(currentHost);
-    await chrome.storage.local.set({ hoverBlockedDomains: Array.from(blockedDomains) });
+    await sendMsg({
+      type: 'SAVEKIT_PATCH_SETTINGS',
+      patch: { hoverButtonDisabledDomains: Array.from(blockedDomains) },
+    }).catch(() => {});
     updateBlockLabel();
   });
 
@@ -224,13 +235,32 @@ async function init() {
           <button id="dl-audio-only" class="ghost-btn" type="button">Sadece ses</button>
         </div>
       `;
-      pageResult.querySelector('#dl-best-video')?.addEventListener('click', async () => {
-        await sendMsg({ type: 'SAVEKIT_DOWNLOAD', url: currentUrl, options: { mode: 'best' } });
+      const handleDownloadClick = async (options: Record<string, unknown>, force = false) => {
+        const dl = await sendMsg<DownloadResult>({ type: 'SAVEKIT_DOWNLOAD', url: currentUrl, options, force });
+        if (dl.kind === 'duplicate_active') {
+          pageResult.innerHTML = `<div class="item-meta">Zaten kuyrukta.</div>`;
+        } else if (dl.kind === 'already_downloaded') {
+          pageResult.innerHTML = `
+            <div class="item-meta">Zaten indirildi.</div>
+            <div class="row">
+              ${dl.jobId ? '<button id="dl-open-existing" class="ghost-btn" type="button">Dosyayı aç</button>' : ''}
+              <button id="dl-force-again" class="primary-btn" type="button">Yine de indir</button>
+            </div>
+          `;
+          pageResult.querySelector('#dl-open-existing')?.addEventListener('click', () => {
+            if (dl.jobId) void sendMsg({ type: 'SAVEKIT_OPEN_FILE', jobId: dl.jobId });
+          });
+          pageResult.querySelector('#dl-force-again')?.addEventListener('click', () => {
+            void handleDownloadClick(options, true);
+          });
+        }
         await refreshHealthAndJobs();
+      };
+      pageResult.querySelector('#dl-best-video')?.addEventListener('click', () => {
+        void handleDownloadClick({ mode: 'best' });
       });
-      pageResult.querySelector('#dl-audio-only')?.addEventListener('click', async () => {
-        await sendMsg({ type: 'SAVEKIT_DOWNLOAD', url: currentUrl, options: { mode: 'audio', audioFormat: 'mp3', audioBitrate: 320 } });
-        await refreshHealthAndJobs();
+      pageResult.querySelector('#dl-audio-only')?.addEventListener('click', () => {
+        void handleDownloadClick({ mode: 'audio', audioFormat: 'mp3', audioBitrate: 320 });
       });
     } catch (err) {
       pageResult.classList.remove('hidden');

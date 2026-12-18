@@ -12,10 +12,25 @@ export default defineConfig({
       'webRequest',
       'tabs',
       'activeTab',
+      'notifications',
     ],
     host_permissions:
       manifestVersion === 2
         ? ['http://127.0.0.1/*', 'https://*/*', 'http://*/*']
         : ['http://127.0.0.1/*', 'https://*/*', 'http://*/*'],
+    commands: {
+      'download-page': {
+        suggested_key: { default: 'Alt+Shift+S' },
+        description: 'Bu sayfayı SaveKit ile indir',
+      },
+      'download-audio': {
+        suggested_key: { default: 'Alt+Shift+A' },
+        description: 'Bu sayfayı yalnızca ses (MP3) olarak indir',
+      },
+      'open-panel': {
+        suggested_key: { default: 'Alt+Shift+P' },
+        description: 'SaveKit panelini aç',
+      },
+    },
   }),
 });

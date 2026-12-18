@@ -128,6 +128,10 @@ class OpenExtensionsRequest(BaseModel):
     browser: str
 
 
+class OpenPanelRequest(BaseModel):
+    inspectUrl: str | None = None
+
+
 class AdapterReportRequest(BaseModel):
     platform: str
     status: str = "degraded"
@@ -488,17 +492,22 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         if body.policy not in ("always", "deny"):
             raise HTTPException(status_code=400, detail="Politika yalnızca 'always' veya 'deny' olabilir.")
         db.set_permission(domain, body.policy)
-        return {"ok": True, "permissions": db.list_permissions()}
+        perms = db.list_permissions()
+        await ws_manager.broadcast({"type": "permissions.updated", "permissions": perms})
+        return {"ok": True, "permissions": perms}
 
     @app.delete("/api/permissions/{domain}")
     async def delete_permission(domain: str, _: str = Depends(require_token)) -> dict[str, Any]:
         db.delete_permission(domain)
-        return {"ok": True, "permissions": db.list_permissions()}
+        perms = db.list_permissions()
+        await ws_manager.broadcast({"type": "permissions.updated", "permissions": perms})
+        return {"ok": True, "permissions": perms}
 
     @app.delete("/api/permissions")
     async def clear_permissions(_: str = Depends(require_token)) -> dict[str, Any]:
         db.clear_permissions()
         cookies.clear_all()
+        await ws_manager.broadcast({"type": "permissions.updated", "permissions": []})
         return {"ok": True, "permissions": []}
 
     @app.post("/api/download", status_code=status.HTTP_202_ACCEPTED)
@@ -848,17 +857,26 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     last_panel_open = [0.0]
 
     @app.post("/api/extension/open-panel")
-    async def extension_open_panel(request: Request) -> dict[str, Any]:
-        """Lets the (possibly unpaired) extension bring up the panel window to approve it. The URL with
-        the token goes to the local browser process only, never back to the caller."""
+    async def extension_open_panel(
+        request: Request,
+        body: OpenPanelRequest | None = None,
+    ) -> dict[str, Any]:
+        """Lets the (possibly unpaired) extension bring up the panel window to approve it or inspect a URL."""
         _extension_origin(request)
         now = time.monotonic()
         if now - last_panel_open[0] < 3:
             return {"ok": True, "mode": "throttled"}
         last_panel_open[0] = now
+        from urllib.parse import quote
         from .panel_window import open_panel_window
 
         url = f"http://127.0.0.1:{svc_config.port}/?token={svc_config.token}"
+        if body and body.inspectUrl:
+            try:
+                clean = validate_public_url(body.inspectUrl)
+                url += f"&inspect={quote(clean, safe='')}"
+            except ValueError:
+                pass
         mode = await asyncio.to_thread(open_panel_window, url, svc_config.data_dir)
         return {"ok": True, "mode": mode}
 
@@ -878,6 +896,20 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             await _paired()
         return {"ok": True}
 
+    def _read_installed_extension_version() -> str | None:
+        ext_dir = onboarding_mod.find_extension_dir()
+        if ext_dir is None:
+            return None
+        manifest_path = ext_dir / "manifest.json"
+        if not manifest_path.exists():
+            return None
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            ver = data.get("version")
+            return str(ver).strip() if ver else None
+        except Exception:
+            return None
+
     # ── First-run setup wizard ─────────────────────────────────────────────
     @app.post("/api/extension/hello")
     async def extension_hello(body: ExtensionHelloRequest, request: Request) -> dict[str, Any]:
@@ -886,9 +918,20 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         origin = request.headers.get("origin", "")
         if origin and not origin.startswith(("chrome-extension://", "moz-extension://")):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Yalnızca tarayıcı eklentisi.")
-        if onboarding.mark_extension_seen((body.version or "")[:32] or None, body.browser):
+        reported_ver = (body.version or "")[:32] or None
+        if onboarding.mark_extension_seen(reported_ver, body.browser):
             await ws_manager.broadcast({"type": "onboarding.updated", "extension": True})
-        return {"ok": True}
+        expected_ver = _read_installed_extension_version()
+        reload_suggested = bool(expected_ver and reported_ver and expected_ver != reported_ver)
+        if reload_suggested:
+            await ws_manager.broadcast(
+                {
+                    "type": "extension.outdated",
+                    "reportedVersion": reported_ver,
+                    "expectedVersion": expected_ver,
+                }
+            )
+        return {"ok": True, "expectedVersion": expected_ver, "reloadSuggested": reload_suggested}
 
     @app.get("/api/onboarding/status")
     async def onboarding_status(_: str = Depends(require_token)) -> dict[str, Any]:
@@ -986,7 +1029,9 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         if prev.clipboardWatch != saved.clipboardWatch:
             clipboard_watcher.set_enabled(saved.clipboardWatch)
         jobs.apply_settings_update(prev.rateLimitBps, saved)
-        return {"settings": saved.model_dump(), "autostartMessage": autostart_msg}
+        dumped = saved.model_dump()
+        ws_manager.broadcast_threadsafe({"type": "settings.updated", "settings": dumped})
+        return {"settings": dumped, "autostartMessage": autostart_msg}
 
     @app.put("/api/settings")
     async def put_settings(

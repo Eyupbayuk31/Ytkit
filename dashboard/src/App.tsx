@@ -125,8 +125,18 @@ export function App() {
   const [logs, setLogs] = useState<string[]>([]);
   const [archiveCount, setArchiveCount] = useState<number>(0);
 
-  // Paste composer: a URL pasted anywhere on the page, and "/" focus requests
-  const [pendingUrl, setPendingUrl] = useState<string | null>(null);
+  // Paste composer: a URL pasted anywhere on the page, ?inspect=<url> from extension, and "/" focus requests
+  const [pendingUrl, setPendingUrl] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const inspect = params.get('inspect');
+    if (inspect && isHttpUrl(inspect)) {
+      params.delete('inspect');
+      const clean = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${clean ? `?${clean}` : ''}`);
+      return inspect.trim();
+    }
+    return null;
+  });
   const [focusSignal, setFocusSignal] = useState(0);
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [pairRequests, setPairRequests] = useState<PairRequest[]>([]);
@@ -352,6 +362,16 @@ export function App() {
               },
             });
           }
+        } else if (type === 'settings.updated' && ev.settings) {
+          setSettings(ev.settings as UserSettings);
+        } else if (type === 'permissions.updated' && Array.isArray(ev.permissions)) {
+          setPermissions(ev.permissions as SitePermission[]);
+        } else if (type === 'extension.outdated') {
+          toast({
+            kind: 'info',
+            title: 'Eklenti güncellendi',
+            body: `Yeni sürüm (${String(ev.expectedVersion || '')}) yeniden yükleniyor.`,
+          });
         } else if (type === 'queue.reordered' || type === 'domain.cooldown' || type === 'job.needs_auth') {
           void refreshAll();
         } else if (type === 'health.updated' || type === 'update.status' || type === 'adapter.warning') {

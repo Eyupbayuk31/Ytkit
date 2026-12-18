@@ -228,4 +228,5 @@ Sunucu aşağıdaki JSON olaylarını yayınlar:
 - `queue.state`, `queue.paused`, `queue.reordered`, `domain.cooldown`
 - `clipboard.detected` (`{ url, platform, detectedAt, action }`)
 - `pair.requests`, `onboarding.updated`
+- `settings.updated`, `permissions.updated`, `extension.outdated`
 - `update.status`, `health.updated`, `adapter.warning`
