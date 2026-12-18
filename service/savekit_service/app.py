@@ -6,10 +6,14 @@ import io
 import json
 import logging
 import os
+import secrets
+import shutil
 import sys
 import time
+import uuid
 import zipfile
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -56,10 +60,15 @@ from .security import (
     PairRateLimitError,
     PairingManager,
     PairRequests,
+    hash_api_token,
+    require_scoped_token,
     require_token,
     validate_public_url,
 )
+from .subscriptions import SubscriptionManager
+from .trash import send_to_trash
 from .updater import EngineUpdater
+from .uri_scheme import register_uri_scheme
 from .url_utils import (
     extract_urls_from_text,
     filter_media_items,
@@ -205,6 +214,34 @@ class ReorganizeRequest(BaseModel):
     dryRun: bool = True
 
 
+class SubscriptionCreateRequest(BaseModel):
+    url: str
+    title: str | None = None
+    intervalMin: int = 360
+    filters: dict[str, Any] = {}
+    preset: str | None = None
+    enabled: bool = True
+    seedExisting: bool = False
+
+
+class SubscriptionUpdateRequest(BaseModel):
+    title: str | None = None
+    intervalMin: int | None = None
+    filters: dict[str, Any] | None = None
+    preset: str | None = None
+    enabled: bool | None = None
+
+
+class StorageCleanupRequest(BaseModel):
+    olderThanDays: int = 30
+    dryRun: bool = True
+
+
+class ApiTokenCreateRequest(BaseModel):
+    name: str
+    scopes: list[str] = ["download"]
+
+
 def create_app(config: ServiceConfig | None = None) -> FastAPI:
     svc_config = config or ServiceConfig()
     log_file = setup_logging(svc_config.logs_dir)
@@ -266,6 +303,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         get_action=lambda: db.get_settings().clipboardAction,
     )
     queue_scheduler = QueueScheduler(get_settings=db.get_settings, jobs=jobs)
+    subscriptions = SubscriptionManager(db=db, router=router, jobs=jobs, ws=ws_manager)
     started_at = time.monotonic()
 
     async def _queue_scheduler_loop() -> None:
@@ -317,6 +355,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                         await ws_manager.broadcast({"type": "app_update.available", **app_upd})
                 if not db.get_platform_health():
                     await asyncio.to_thread(health_monitor.run_all)
+                await asyncio.to_thread(subscriptions.check_due)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -348,6 +387,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         logger.info("SaveKit service starting on %s:%s", svc_config.host, svc_config.port)
         _apply_install_prefs()
         await asyncio.to_thread(reconcile_autostart, db.get_settings())
+        if os.environ.get("SAVEKIT_SKIP_OS_TASKS") != "1":
+            await asyncio.to_thread(register_uri_scheme)
         if os.environ.get("SAVEKIT_NO_NOTIFY") != "1":
             await asyncio.to_thread(lambda: register_app_identity(ensure_icon(svc_config.data_dir)))
         sched_task: asyncio.Task[None] | None = None
@@ -392,6 +433,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.notifier = notifier
     app.state.clipboard_watcher = clipboard_watcher
     app.state.queue_scheduler = queue_scheduler
+    app.state.subscriptions = subscriptions
     app.state.shutdown_callback = None
     app.state.log_file = log_file
     app.state.started_at = started_at
@@ -538,7 +580,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     @app.post("/api/download", status_code=status.HTTP_202_ACCEPTED)
     async def post_download(
         body: DownloadRequest,
-        _: str = Depends(require_token),
+        _: str = Depends(require_scoped_token("download")),
     ):
         try:
             body.url = validate_public_url(body.url)
@@ -582,7 +624,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     @app.post("/api/download/batch", status_code=status.HTTP_202_ACCEPTED)
     async def post_download_batch(
         body: BatchDownloadRequest,
-        _: str = Depends(require_token),
+        _: str = Depends(require_scoped_token("download")),
     ) -> dict[str, Any]:
         raw_urls = list(body.urls)
         if body.text:
@@ -660,7 +702,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         platform: str | None = Query(default=None),
         q: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
-        _: str = Depends(require_token),
+        _: str = Depends(require_scoped_token("download")),
     ) -> dict[str, Any]:
         items = db.list_jobs(status=status_filter, platform=platform, query=q, limit=limit)
         return {"jobs": items, "queue": db.get_queue_summary()}
@@ -1352,6 +1394,208 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             return {"lines": []}
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         return {"lines": lines[-limit:]}
+
+    # ── F32.1: Subscriptions ───────────────────────────────────────────────
+
+    @app.get("/api/subscriptions")
+    async def get_subscriptions(_: str = Depends(require_token)) -> dict[str, Any]:
+        return {"subscriptions": db.list_subscriptions()}
+
+    @app.post("/api/subscriptions", status_code=status.HTTP_201_CREATED)
+    async def create_subscription_route(
+        body: SubscriptionCreateRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            sub = await asyncio.to_thread(
+                subscriptions.create,
+                url=body.url,
+                title=body.title,
+                interval_min=body.intervalMin,
+                filters=body.filters,
+                preset=body.preset,
+                enabled=body.enabled,
+                seed_existing=body.seedExisting,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"subscription": sub}
+
+    @app.patch("/api/subscriptions/{sub_id}")
+    async def update_subscription_route(
+        sub_id: str,
+        body: SubscriptionUpdateRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        patch = body.model_dump(exclude_none=True)
+        if "intervalMin" in patch:
+            patch["intervalMin"] = max(5, int(patch["intervalMin"]))
+        sub = db.update_subscription(sub_id, **patch)
+        if not sub:
+            raise HTTPException(status_code=404, detail="Abonelik bulunamadı.")
+        return {"subscription": sub}
+
+    @app.delete("/api/subscriptions/{sub_id}")
+    async def delete_subscription_route(
+        sub_id: str,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        if not db.delete_subscription(sub_id):
+            raise HTTPException(status_code=404, detail="Abonelik bulunamadı.")
+        return {"deleted": True, "id": sub_id}
+
+    @app.post("/api/subscriptions/{sub_id}/check-now")
+    async def check_subscription_now(
+        sub_id: str,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            result = await asyncio.to_thread(subscriptions.check_one, sub_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return result
+
+    # ── F32.6: Full-text library search (SQLite FTS5) ──────────────────────
+
+    @app.get("/api/library/search")
+    async def search_library_route(
+        q: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
+        platform: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        items = db.search_library(query=q, tag=tag, platform=platform, limit=limit)
+        return {"jobs": items, "count": len(items)}
+
+    # ── F32.7: Storage quota & Recycle Bin cleanup ─────────────────────────
+
+    @app.get("/api/storage/status")
+    async def get_storage_status(_: str = Depends(require_token)) -> dict[str, Any]:
+        settings = db.get_settings()
+        root = Path(settings.downloadDir).expanduser()
+        used_bytes = 0
+        file_count = 0
+        if root.exists():
+            for p in root.rglob("*"):
+                if p.is_file():
+                    file_count += 1
+                    try:
+                        used_bytes += p.stat().st_size
+                    except OSError:
+                        pass
+        quota_gb = settings.storageQuotaGb
+        quota_bytes = int(quota_gb * (1024**3)) if quota_gb and quota_gb > 0 else None
+        percent_used = round((used_bytes / quota_bytes) * 100.0, 2) if quota_bytes else None
+        quota_warning = bool(percent_used is not None and percent_used >= 85.0)
+        free_disk = None
+        try:
+            probe_dir = root if root.exists() else root.parent
+            if probe_dir.exists():
+                free_disk = shutil.disk_usage(probe_dir).free
+        except OSError:
+            pass
+        return {
+            "downloadDir": str(root),
+            "usedBytes": used_bytes,
+            "fileCount": file_count,
+            "storageQuotaGb": quota_gb,
+            "quotaBytes": quota_bytes,
+            "percentUsed": percent_used,
+            "quotaWarning": quota_warning,
+            "freeDiskBytes": free_disk,
+            "autoCleanupDays": settings.autoCleanupDays,
+        }
+
+    @app.post("/api/storage/cleanup")
+    async def post_storage_cleanup(
+        body: StorageCleanupRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        days = max(1, int(body.olderThanDays))
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        settings = db.get_settings()
+        root = Path(settings.downloadDir).expanduser().resolve()
+        old_jobs = db.list_completed_jobs_older_than(cutoff)
+
+        candidates: list[dict[str, Any]] = []
+        reclaimed_bytes = 0
+        trashed_count = 0
+        errors: list[dict[str, str]] = []
+
+        for job in old_jobs:
+            raw_files = list(job.get("outputFiles") or [])
+            if not raw_files and job.get("outputPath"):
+                raw_files = [job["outputPath"]]
+            for fp_str in raw_files:
+                fp = Path(fp_str)
+                if not fp.exists() or not fp.is_file():
+                    continue
+                try:
+                    fp.resolve().relative_to(root)
+                except ValueError:
+                    continue
+                size = fp.stat().st_size
+                entry = {
+                    "jobId": job["id"],
+                    "title": job.get("title") or fp.name,
+                    "path": str(fp),
+                    "sizeBytes": size,
+                    "completedAt": job.get("completedAt") or job.get("updatedAt"),
+                }
+                candidates.append(entry)
+                reclaimed_bytes += size
+                if not body.dryRun:
+                    try:
+                        if send_to_trash(fp, root):
+                            trashed_count += 1
+                    except Exception as exc:
+                        errors.append({"path": str(fp), "error": str(exc)})
+
+        return {
+            "dryRun": body.dryRun,
+            "olderThanDays": days,
+            "candidateCount": len(candidates),
+            "trashedCount": trashed_count,
+            "reclaimedBytes": reclaimed_bytes,
+            "candidates": candidates[:200],
+            "errors": errors,
+        }
+
+    # ── F32.9: Scoped local API tokens ─────────────────────────────────────
+
+    @app.get("/api/tokens")
+    async def list_api_tokens_route(_: str = Depends(require_token)) -> dict[str, Any]:
+        return {"tokens": db.list_api_tokens()}
+
+    @app.post("/api/tokens", status_code=status.HTTP_201_CREATED)
+    async def create_api_token_route(
+        body: ApiTokenCreateRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        name = (body.name or "").strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Anahtar adı boş olamaz.")
+        allowed_scopes = {"download", "read"}
+        scopes = [s for s in body.scopes if s in allowed_scopes] or ["download"]
+        raw_token = f"sk_tok_{secrets.token_urlsafe(24)}"
+        token_id = f"tok_{uuid.uuid4().hex[:10]}"
+        record = db.create_api_token(
+            token_id=token_id,
+            name=name[:64],
+            token_hash=hash_api_token(raw_token),
+            scopes=scopes,
+        )
+        return {"token": raw_token, "record": record}
+
+    @app.delete("/api/tokens/{token_id}")
+    async def revoke_api_token_route(
+        token_id: str,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        if not db.revoke_api_token(token_id):
+            raise HTTPException(status_code=404, detail="API anahtarı bulunamadı veya zaten iptal edilmiş.")
+        return {"revoked": True, "id": token_id}
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:

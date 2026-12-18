@@ -237,7 +237,44 @@ Dönen servis loglarını (çerezler asla yazılmaz) son `limit` satır olarak d
 
 ---
 
-## 6. WebSocket Protokolü (`WS /ws`)
+## 6. Abonelikler, Kütüphane Arama, Depolama ve API Anahtarları
+
+### `GET /api/subscriptions`
+Kayıtlı tüm kanal/liste/profil aboneliklerini döner.
+
+### `POST /api/subscriptions`
+Yeni bir abonelik ekler (`url`, `title`, `intervalMin`, `filters`, `preset`, `enabled`, `seedExisting`). SSRF doğrulaması uygular.
+
+### `PATCH /api/subscriptions/{sub_id}`
+Aboneliğin başlık, aralık, filtre, hazır ayar veya etkin durumunu günceller.
+
+### `DELETE /api/subscriptions/{sub_id}`
+Aboneliği ve görülen öğe kayıtlarını siler.
+
+### `POST /api/subscriptions/{sub_id}/check-now`
+Aboneliği hemen denetler, arşivde veya görülenlerde olmayan yeni öğeleri kuyruğa ekler ve `subscription.checked` olayı yayınlar.
+
+### `GET /api/library/search`
+SQLite FTS5 tam metin indeksiyle geçmiş işlerde başlık, yükleyen ve etiket araması yapar (`?q=&tag=&platform=&limit=100`).
+
+### `GET /api/storage/status`
+İndirme klasörünün toplam boyutunu, dosya sayısını, `storageQuotaGb` doluluk yüzdesini, `%85+` kota uyarısını ve boş disk alanını döner.
+
+### `POST /api/storage/cleanup`
+Belirtilen günden (`olderThanDays`) eski tamamlanan indirme dosyalarını yalnızca `downloadDir` içinde kalmak şartıyla önizler (`dryRun: true`) veya Geri Dönüşüm Kutusu'na taşır (`dryRun: false`).
+
+### `GET /api/tokens`
+Oluşturulmuş yerel kapsamlı API anahtarlarını listeler (anahtar metni asla dönmez, yalnızca meta veriler döner).
+
+### `POST /api/tokens`
+Yalnızca `download` kapsamlı yeni bir yerel API anahtarı oluşturur (`{ "name": "...", "scopes": ["download"] }`); ham anahtar yalnızca bu yanıtta bir kez gösterilir ve veritabanında SHA-256 özeti saklanır.
+
+### `DELETE /api/tokens/{token_id}`
+Yerel API anahtarını iptal eder (`revokedAt` atanır); iptal edilen anahtarlar `401` alır.
+
+---
+
+## 7. WebSocket Protokolü (`WS /ws`)
 
 Sunucu aşağıdaki JSON olaylarını yayınlar:
 
@@ -247,4 +284,4 @@ Sunucu aşağıdaki JSON olaylarını yayınlar:
 - `clipboard.detected` (`{ url, platform, detectedAt, action }`)
 - `pair.requests`, `onboarding.updated`
 - `settings.updated`, `permissions.updated`, `extension.outdated`
-- `update.status`, `app_update.available`, `health.updated`, `adapter.warning`
+- `update.status`, `app_update.available`, `health.updated`, `adapter.warning`, `subscription.checked`

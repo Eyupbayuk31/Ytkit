@@ -53,8 +53,9 @@ import { Segmented, Switch } from './components/ui';
 import { RulesPage } from './pages/RulesPage';
 import { SchedulePage } from './pages/SchedulePage';
 import { ImportExportPage } from './pages/ImportExport';
+import { SubscriptionsPage } from './pages/SubscriptionsPage';
 
-type PageKey = 'queue' | 'history' | 'rules' | 'schedule' | 'import' | 'platforms' | 'settings' | 'system' | 'logs';
+type PageKey = 'queue' | 'history' | 'rules' | 'schedule' | 'import' | 'subscriptions' | 'platforms' | 'settings' | 'system' | 'logs';
 
 const ACTIVE_STATUSES = ['queued', 'downloading', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth'];
 /** How long a just-finished job stays in the queue showing its drawn check mark. */
@@ -395,7 +396,7 @@ export function App() {
           void refreshAll();
         } else if (type === 'queue.reordered' || type === 'domain.cooldown' || type === 'job.needs_auth') {
           void refreshAll();
-        } else if (type === 'health.updated' || type === 'update.status' || type === 'adapter.warning') {
+        } else if (type === 'health.updated' || type === 'update.status' || type === 'adapter.warning' || type === 'subscription.checked') {
           void refreshAll();
         }
       },
@@ -662,6 +663,7 @@ export function App() {
     { key: 'rules', label: 'Kurallar', icon: ListChecks },
     { key: 'schedule', label: 'Zamanlama', icon: Activity },
     { key: 'import', label: 'İçe / Dışa Aktar', icon: FolderOpen },
+    { key: 'subscriptions', label: 'Abonelikler', icon: RefreshCw },
     { key: 'platforms', label: 'Platformlar', icon: ShieldCheck, badge: adapters.filter((a) => a.status === 'degraded').length || undefined },
     { key: 'settings', label: 'Ayarlar', icon: Settings },
     { key: 'system', label: 'Sistem', icon: Activity },
@@ -1150,6 +1152,16 @@ export function App() {
                   }}
                   onNotice={showNotice}
                   onError={showError}
+                />
+              )}
+
+              {page === 'subscriptions' && (
+                <SubscriptionsPage
+                  settings={settings}
+                  onSettingsChanged={setSettings}
+                  onRefreshAll={refreshAll}
+                  showNotice={showNotice}
+                  showError={showError}
                 />
               )}
 

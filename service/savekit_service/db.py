@@ -369,6 +369,10 @@ class Database:
                     now,
                 ),
             )
+            conn.execute(
+                "INSERT INTO jobs_fts (job_id, title, uploader, tags) VALUES (?, ?, ?, ?)",
+                (job_id, title or "", "", tags_json or ""),
+            )
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row_to_job(row)
 
@@ -457,6 +461,12 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", vals)
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is not None and any(k in fields for k in ("title", "uploader", "tags")):
+                conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
+                conn.execute(
+                    "INSERT INTO jobs_fts (job_id, title, uploader, tags) VALUES (?, ?, ?, ?)",
+                    (job_id, row["title"] or "", row["uploader"] or "", row["tags"] or ""),
+                )
         return self._row_to_job(row) if row else None
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -496,6 +506,7 @@ class Database:
 
     def delete_job(self, job_id: str) -> bool:
         with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
             cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         return cur.rowcount > 0
 
@@ -551,6 +562,19 @@ class Database:
             ).fetchall()
         return [self._row_to_job(r) for r in rows]
 
+    def list_completed_jobs_older_than(self, cutoff_iso: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE status = 'completed'
+                  AND COALESCE(completed_at, updated_at, created_at) < ?
+                ORDER BY COALESCE(completed_at, updated_at, created_at) ASC
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
     def save_reorganize_op(self, op_id: str, entries: list[dict[str, Any]]) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -578,3 +602,210 @@ class Database:
     def mark_reorganize_undone(self, op_id: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE reorganize_log SET undone_at = ? WHERE op_id = ?", (utc_now_iso(), op_id))
+
+    # ── F32.6: Full-text library search (SQLite FTS5) ──────────────────────
+
+    def search_library(
+        self,
+        *,
+        query: str | None = None,
+        tag: str | None = None,
+        platform: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        q = (query or "").strip()
+        with self._lock, self._connect() as conn:
+            params: list[Any] = []
+            clauses: list[str] = []
+            if q:
+                # Escape FTS5 tokens safely as quoted prefix queries
+                tokens = [tok.replace('"', "") for tok in q.split() if tok.strip()]
+                fts_expr = " ".join(f'"{t}"*' for t in tokens if t)
+                if fts_expr:
+                    clauses.append("j.id IN (SELECT job_id FROM jobs_fts WHERE jobs_fts MATCH ?)")
+                    params.append(fts_expr)
+            if platform and platform != "all":
+                clauses.append("j.platform = ?")
+                params.append(platform)
+            if tag and tag.strip():
+                clauses.append("j.tags LIKE ?")
+                params.append(f'%"{tag.strip()}"%')
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            rows = conn.execute(
+                f"SELECT j.* FROM jobs j {where} ORDER BY COALESCE(j.completed_at, j.created_at) DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
+    # ── F32.1: Subscriptions ───────────────────────────────────────────────
+
+    def _row_to_subscription(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "url": row["url"],
+            "platform": row["platform"],
+            "title": row["title"],
+            "intervalMin": int(row["interval_min"]),
+            "lastCheckedAt": row["last_checked_at"],
+            "lastItemId": row["last_item_id"],
+            "filters": json.loads(row["filters_json"]) if row["filters_json"] else {},
+            "preset": row["preset"],
+            "enabled": bool(row["enabled"]),
+            "createdAt": row["created_at"],
+        }
+
+    def create_subscription(
+        self,
+        *,
+        sub_id: str,
+        url: str,
+        platform: str,
+        title: str | None,
+        interval_min: int = 360,
+        filters: dict[str, Any] | None = None,
+        preset: str | None = None,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO subscriptions (
+                    id, url, platform, title, interval_min, filters_json, preset, enabled, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sub_id,
+                    url,
+                    platform,
+                    title or url,
+                    int(interval_min),
+                    json.dumps(filters or {}, ensure_ascii=False),
+                    preset,
+                    1 if enabled else 0,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+        return self._row_to_subscription(row)
+
+    def get_subscription(self, sub_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+        return self._row_to_subscription(row) if row else None
+
+    def list_subscriptions(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM subscriptions ORDER BY created_at DESC").fetchall()
+        return [self._row_to_subscription(r) for r in rows]
+
+    def update_subscription(self, sub_id: str, **fields: Any) -> dict[str, Any] | None:
+        col_map = {
+            "title": "title",
+            "intervalMin": "interval_min",
+            "lastCheckedAt": "last_checked_at",
+            "lastItemId": "last_item_id",
+            "filters": "filters_json",
+            "preset": "preset",
+            "enabled": "enabled",
+        }
+        sets: list[str] = []
+        vals: list[Any] = []
+        for key, value in fields.items():
+            col = col_map.get(key)
+            if not col:
+                continue
+            if key == "filters" and not isinstance(value, str):
+                value = json.dumps(value or {}, ensure_ascii=False)
+            elif key == "enabled":
+                value = 1 if value else 0
+            sets.append(f"{col} = ?")
+            vals.append(value)
+        if not sets:
+            return self.get_subscription(sub_id)
+        vals.append(sub_id)
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE subscriptions SET {', '.join(sets)} WHERE id = ?", vals)
+            row = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+        return self._row_to_subscription(row) if row else None
+
+    def delete_subscription(self, sub_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM subscriptions WHERE id = ?", (sub_id,))
+        return cur.rowcount > 0
+
+    def mark_subscription_seen(self, sub_id: str, media_ids: list[str]) -> None:
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO subscription_seen (subscription_id, media_id, seen_at) VALUES (?, ?, ?)",
+                [(sub_id, mid, now) for mid in media_ids if mid],
+            )
+
+    def list_subscription_seen(self, sub_id: str) -> set[str]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT media_id FROM subscription_seen WHERE subscription_id = ?", (sub_id,)
+            ).fetchall()
+        return {str(r["media_id"]) for r in rows}
+
+    # ── F32.9: Scoped local API tokens ─────────────────────────────────────
+
+    def create_api_token(self, *, token_id: str, name: str, token_hash: str, scopes: list[str]) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO api_tokens (id, name, token_hash, scopes_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                (token_id, name, token_hash, json.dumps(scopes), now),
+            )
+            row = conn.execute("SELECT * FROM api_tokens WHERE id = ?", (token_id,)).fetchone()
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "scopes": json.loads(row["scopes_json"]),
+            "createdAt": row["created_at"],
+            "lastUsedAt": row["last_used_at"],
+            "revokedAt": row["revoked_at"],
+        }
+
+    def list_api_tokens(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM api_tokens ORDER BY created_at DESC").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "scopes": json.loads(r["scopes_json"]),
+                "createdAt": r["created_at"],
+                "lastUsedAt": r["last_used_at"],
+                "revokedAt": r["revoked_at"],
+            }
+            for r in rows
+        ]
+
+    def find_active_api_token_by_hash(self, token_hash: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL",
+                (token_hash,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "scopes": json.loads(row["scopes_json"]),
+        }
+
+    def touch_api_token(self, token_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (utc_now_iso(), token_id))
+
+    def revoke_api_token(self, token_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (utc_now_iso(), token_id),
+            )
+        return cur.rowcount > 0

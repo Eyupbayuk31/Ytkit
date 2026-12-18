@@ -175,6 +175,8 @@ class UserSettings(BaseModel):
     engineUpdates: Literal["auto", "notify", "off"] = "auto"
     engineChannel: Literal["stable", "nightly"] = "stable"
     skipAutoUpdateOnMetered: bool = True
+    storageQuotaGb: float | None = Field(default=None, ge=0.0)
+    autoCleanupDays: int | None = Field(default=None, ge=1, le=3650)
     profileRateLimitDelaySec: float = Field(default=1.5, ge=0.0, le=30.0)
     resumeInterruptedOnStart: bool = True
     retry: RetrySettings = Field(default_factory=RetrySettings)

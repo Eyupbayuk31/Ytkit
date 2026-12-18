@@ -79,10 +79,74 @@ def migrate_v4_rules_and_reorganize(conn: sqlite3.Connection) -> None:
     )
 
 
+def migrate_v5_subscriptions_fts_and_tokens(conn: sqlite3.Connection) -> None:
+    """F32: Add subscriptions, FTS5 job search index, and scoped local API tokens."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subscriptions (
+            id TEXT PRIMARY KEY,
+            url TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            title TEXT,
+            interval_min INTEGER NOT NULL DEFAULT 360,
+            last_checked_at TEXT,
+            last_item_id TEXT,
+            filters_json TEXT,
+            preset TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subscription_seen (
+            subscription_id TEXT NOT NULL,
+            media_id TEXT NOT NULL,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (subscription_id, media_id),
+            FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS api_tokens (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            scopes_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_used_at TEXT,
+            revoked_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS jobs_fts USING fts5(
+            job_id UNINDEXED,
+            title,
+            uploader,
+            tags
+        )
+        """
+    )
+    # Backfill existing jobs into FTS5 index once
+    conn.execute("DELETE FROM jobs_fts")
+    conn.execute(
+        """
+        INSERT INTO jobs_fts (job_id, title, uploader, tags)
+        SELECT id, COALESCE(title, ''), COALESCE(uploader, ''), COALESCE(tags, '') FROM jobs
+        """
+    )
+
+
 MIGRATIONS: list[tuple[int, MigrationFn]] = [
     (2, migrate_v2_job_fields),
     (3, migrate_v3_queue_engine_v2),
     (4, migrate_v4_rules_and_reorganize),
+    (5, migrate_v5_subscriptions_fts_and_tokens),
 ]
 
 

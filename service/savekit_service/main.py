@@ -24,6 +24,7 @@ from . import onboarding as onboarding_mod
 from .panel_window import open_panel_window
 from .single_instance import SingleInstanceLock
 from .tray import SaveKitTray, format_tray_tooltip
+from .uri_scheme import dispatch_uri_to_running_service
 from .winproc import hide_child_consoles
 
 logger = logging.getLogger("savekit.main")
@@ -126,6 +127,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print runtime/engine/asset diagnostics JSON to stdout and exit",
     )
+    parser.add_argument(
+        "--uri",
+        type=str,
+        default=None,
+        help="Handle a savekit:// protocol URI and forward it to the running service",
+    )
     return parser
 
 
@@ -163,6 +170,15 @@ def main(argv: list[str] | None = None) -> None:
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         sys.stdout.flush()
         sys.exit(0)
+
+    if args.uri:
+        cfg = ServiceConfig(port=args.port)
+        ok, msg = dispatch_uri_to_running_service(args.uri, cfg)
+        if ok:
+            print(msg)
+            sys.exit(0)
+        print(msg, file=sys.stderr)
+        sys.exit(1)
 
     if args.startup_delay and args.startup_delay > 0:
         time.sleep(float(args.startup_delay))

@@ -19,6 +19,23 @@ FFMPEG_RELEASE_URLS = [
 ]
 
 
+def build_audio_postprocess_args(*, normalize: bool = False, trim_silence: bool = False) -> list[str]:
+    """Return safe, whitelisted FFmpeg audio filter arguments (F32.5)."""
+    filters: list[str] = []
+    if trim_silence:
+        filters.append("silenceremove=start_periods=1:start_silence=0.5:start_threshold=-40dB")
+    if normalize:
+        filters.append("loudnorm")
+    if not filters:
+        return []
+    return ["-af", ",".join(filters)]
+
+
+def build_square_thumbnail_args() -> list[str]:
+    """Return safe FFmpeg center-crop arguments to turn cover art into a 1:1 square (F32.5)."""
+    return ["-vf", "crop='min(iw,ih)':'min(iw,ih)'"]
+
+
 class FFmpegManager:
     """Manages an isolated portable ffmpeg/ffprobe installation inside SaveKit's engines dir."""
 
@@ -193,3 +210,14 @@ class FFmpegManager:
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg GIF dönüştürme hatası: {proc.stderr[-300:]}")
         return output_gif
+
+    def crop_square_thumbnail(self, input_image: Path, output_image: Path) -> Path:
+        """Center-crop a thumbnail/cover image to 1:1 square using FFmpeg (F32.5)."""
+        ffmpeg = self.ffmpeg_path()
+        if not ffmpeg:
+            raise RuntimeError("Kapak kırpmak için FFmpeg bulunamadı.")
+        cmd = [str(ffmpeg), "-y", "-i", str(input_image), *build_square_thumbnail_args(), str(output_image)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg kapak kırpma hatası: {proc.stderr[-300:]}")
+        return output_image

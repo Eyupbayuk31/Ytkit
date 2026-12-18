@@ -18,6 +18,7 @@ from ..models import (
     ThumbnailInfo,
 )
 from ..naming import to_ytdlp_outtmpl
+from .ffmpeg_manager import build_audio_postprocess_args, build_square_thumbnail_args
 
 logger = logging.getLogger("savekit.ytdlp")
 
@@ -302,7 +303,7 @@ class YtDlpEngine:
                     continue
                 name = tracks[0].get("name") or lang
                 subtitles.append(
-                    SubtitleInfo(lang=lang, name=str(name), auto=auto_flag, formats=["srt", "vtt"])
+                    SubtitleInfo(lang=lang, name=str(name), auto=auto_flag, formats=["srt", "vtt", "ass"])
                 )
 
         chapters = [
@@ -453,6 +454,163 @@ class YtDlpEngine:
             return ["res", "fps", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"]
         return ["res", "fps", "hdr:12", "vcodec", "acodec"]
 
+    def build_download_opts(
+        self,
+        url: str,
+        *,
+        options: DownloadOptions,
+        download_root: Path,
+        filename_template: str,
+        cookiefile: Path | None = None,
+        archive_path: Path | None = None,
+        items: list[int] | None = None,
+        rate_limit_bps: int | None = None,
+        profile_delay_sec: float = 0.0,
+    ) -> dict[str, Any]:
+        """Build yt-dlp options dictionary (extracted for direct unit testability)."""
+        platform = detect_platform(url)
+        effective_template = options.filenameTemplate or filename_template
+        outtmpl = to_ytdlp_outtmpl(
+            effective_template,
+            platform=platform,
+            download_root=download_root,
+            subdir=options.targetFolder,
+        )
+
+        opts = self._base_opts(cookiefile)
+        opts.update(
+            {
+                "outtmpl": outtmpl,
+                "restrictfilenames": False,
+                "windowsfilenames": True,
+                "format": self._build_format_selector(options, platform),
+                "format_sort": self._format_sort(options),
+                "postprocessors": [],
+            }
+        )
+        pp_args: dict[str, list[str]] = {}
+
+        effective_limit = options.rateLimitBps or rate_limit_bps
+        if effective_limit and effective_limit > 0:
+            opts["ratelimit"] = int(effective_limit)
+
+        if options.useArchive and archive_path is not None:
+            archive_path.parent.mkdir(parents=True, exist_ok=True)
+            opts["download_archive"] = str(archive_path)
+
+        if items:
+            opts["playlist_items"] = ",".join(str(i) for i in items)
+        elif options.playlistRange:
+            opts["playlist_items"] = options.playlistRange
+
+        if profile_delay_sec > 0 and (items or options.playlistRange):
+            opts["sleep_interval"] = profile_delay_sec
+
+        # Container & Audio/Thumbnail/Subtitle modes
+        if options.mode == "audio":
+            opts["postprocessors"].append(
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": options.audioFormat,
+                    "preferredquality": str(options.audioBitrate),
+                }
+            )
+            audio_args = build_audio_postprocess_args(
+                normalize=options.audioNormalize,
+                trim_silence=options.trimSilence,
+            )
+            if audio_args:
+                pp_args["extractaudio"] = audio_args
+            if options.embedMetadata:
+                opts["postprocessors"].append({"key": "FFmpegMetadata"})
+            if options.embedThumbnail and options.audioFormat in ("mp3", "m4a", "opus", "flac"):
+                opts["writethumbnail"] = True
+                if options.squareThumbnail:
+                    opts["postprocessors"].append({"key": "FFmpegThumbnailsConvertor", "format": "jpg"})
+                    pp_args["thumbnailsconvertor"] = build_square_thumbnail_args()
+                opts["postprocessors"].append({"key": "EmbedThumbnail"})
+        elif options.mode == "thumbnail":
+            opts["skip_download"] = True
+            opts["writethumbnail"] = True
+            if options.squareThumbnail:
+                opts["postprocessors"].append({"key": "FFmpegThumbnailsConvertor", "format": "jpg"})
+                pp_args["thumbnailsconvertor"] = build_square_thumbnail_args()
+        elif options.mode == "subtitle":
+            opts["skip_download"] = True
+            opts["writesubtitles"] = True
+            opts["writeautomaticsub"] = options.autoSubtitles
+            opts["subtitleslangs"] = options.subtitles or ["tr", "en"]
+            opts["subtitlesformat"] = options.subtitleFormat
+            opts["postprocessors"].append(
+                {"key": "FFmpegSubtitlesConvertor", "format": options.subtitleFormat}
+            )
+        else:
+            opts["merge_output_format"] = options.container
+            audio_args = build_audio_postprocess_args(
+                normalize=options.audioNormalize,
+                trim_silence=options.trimSilence,
+            )
+            if audio_args:
+                pp_args["merger"] = audio_args
+            if options.embedMetadata:
+                opts["postprocessors"].append({"key": "FFmpegMetadata"})
+            if options.subtitles:
+                opts["writesubtitles"] = True
+                opts["writeautomaticsub"] = options.autoSubtitles
+                opts["subtitleslangs"] = options.subtitles
+                opts["subtitlesformat"] = options.subtitleFormat
+                opts["postprocessors"].append(
+                    {"key": "FFmpegSubtitlesConvertor", "format": options.subtitleFormat}
+                )
+                if options.embedSubtitles:
+                    opts["postprocessors"].append({"key": "FFmpegEmbedSubtitle"})
+
+        # Clip download range or selected chapters (F32.3)
+        if options.clipStart is not None or options.clipEnd is not None:
+            start_t = float(options.clipStart or 0.0)
+            end_t = float(options.clipEnd) if options.clipEnd is not None else float("inf")
+            opts["download_ranges"] = lambda info_dict, ydl: [{"start_time": start_t, "end_time": end_t}]
+            opts["force_keyframes_at_cuts"] = True
+        elif options.selectedChapters:
+            wanted = {int(idx) for idx in options.selectedChapters if int(idx) >= 0}
+
+            def _chapter_ranges(info_dict: dict[str, Any], _ydl: Any) -> list[dict[str, Any]]:
+                chapters = info_dict.get("chapters") or []
+                ranges: list[dict[str, Any]] = []
+                for idx, ch in enumerate(chapters):
+                    if idx in wanted:
+                        ranges.append(
+                            {
+                                "start_time": float(ch.get("start_time") or 0.0),
+                                "end_time": float(ch.get("end_time") or 0.0),
+                                "title": str(ch.get("title") or f"Bölüm {idx + 1}"),
+                            }
+                        )
+                return ranges
+
+            opts["download_ranges"] = _chapter_ranges
+            opts["force_keyframes_at_cuts"] = True
+
+        # Split chapters into separate files (F32.3)
+        if options.splitChapters and options.mode in ("video", "audio"):
+            opts["postprocessors"].append({"key": "FFmpegSplitChapters", "force_keyframes": False})
+
+        # YouTube SponsorBlock postprocessor (F32.4)
+        if platform == "youtube" and options.sponsorblockAction != "none":
+            cats = options.sponsorblockCategories or ["sponsor"]
+            opts["postprocessors"].append({"key": "SponsorBlock", "categories": cats})
+            if options.sponsorblockAction == "remove":
+                opts["postprocessors"].append({"key": "ModifyChapters", "remove_sponsor_segments": cats})
+            elif options.sponsorblockAction == "mark":
+                opts["postprocessors"].append(
+                    {"key": "ModifyChapters", "sponsorblock_chapter_title": "[SponsorBlock]: %(category_names)l"}
+                )
+
+        if pp_args:
+            opts["postprocessor_args"] = pp_args
+
+        return opts
+
     def download(
         self,
         url: str,
@@ -530,98 +688,19 @@ class YtDlpEngine:
             if d.get("status") == "started":
                 progress_cb({"stage": "processing", "progress": 99.2})
 
-        # Convert SaveKit template into yt-dlp outtmpl via centralized naming engine (F19.1)
-        effective_template = options.filenameTemplate or filename_template
-        outtmpl = to_ytdlp_outtmpl(
-            effective_template,
-            platform=platform,
+        opts = self.build_download_opts(
+            url,
+            options=options,
             download_root=download_root,
-            subdir=options.targetFolder,
+            filename_template=filename_template,
+            cookiefile=cookiefile,
+            archive_path=archive_path,
+            items=items,
+            rate_limit_bps=rate_limit_bps,
+            profile_delay_sec=profile_delay_sec,
         )
-
-        opts = self._base_opts(cookiefile)
-        opts.update(
-            {
-                "outtmpl": outtmpl,
-                "restrictfilenames": False,
-                "windowsfilenames": True,
-                "progress_hooks": [_progress_hook],
-                "postprocessor_hooks": [_pp_hook],
-                "format": self._build_format_selector(options, platform),
-                "format_sort": self._format_sort(options),
-                "postprocessors": [],
-            }
-        )
-
-        effective_limit = options.rateLimitBps or rate_limit_bps
-        if effective_limit and effective_limit > 0:
-            opts["ratelimit"] = int(effective_limit)
-
-        if options.useArchive and archive_path is not None:
-            archive_path.parent.mkdir(parents=True, exist_ok=True)
-            opts["download_archive"] = str(archive_path)
-
-        if items:
-            opts["playlist_items"] = ",".join(str(i) for i in items)
-        elif options.playlistRange:
-            opts["playlist_items"] = options.playlistRange
-
-        if profile_delay_sec > 0 and (items or options.playlistRange):
-            opts["sleep_interval"] = profile_delay_sec
-
-        # Container & Audio/Thumbnail/Subtitle modes
-        if options.mode == "audio":
-            opts["postprocessors"].append(
-                {
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": options.audioFormat,
-                    "preferredquality": str(options.audioBitrate),
-                }
-            )
-            if options.embedMetadata:
-                opts["postprocessors"].append({"key": "FFmpegMetadata"})
-            if options.embedThumbnail and options.audioFormat in ("mp3", "m4a", "opus", "flac"):
-                opts["writethumbnail"] = True
-                opts["postprocessors"].append({"key": "EmbedThumbnail"})
-        elif options.mode == "thumbnail":
-            opts["skip_download"] = True
-            opts["writethumbnail"] = True
-        elif options.mode == "subtitle":
-            opts["skip_download"] = True
-            opts["writesubtitles"] = True
-            opts["writeautomaticsub"] = options.autoSubtitles
-            opts["subtitleslangs"] = options.subtitles or ["tr", "en"]
-            opts["subtitlesformat"] = options.subtitleFormat
-            opts["postprocessors"].append(
-                {"key": "FFmpegSubtitlesConvertor", "format": options.subtitleFormat}
-            )
-        else:
-            opts["merge_output_format"] = options.container
-            if options.embedMetadata:
-                opts["postprocessors"].append({"key": "FFmpegMetadata"})
-            if options.subtitles:
-                opts["writesubtitles"] = True
-                opts["writeautomaticsub"] = options.autoSubtitles
-                opts["subtitleslangs"] = options.subtitles
-                opts["subtitlesformat"] = options.subtitleFormat
-                if options.embedSubtitles:
-                    opts["postprocessors"].append({"key": "FFmpegEmbedSubtitle"})
-
-        # Clip download range
-        if options.clipStart is not None or options.clipEnd is not None:
-            start_t = float(options.clipStart or 0.0)
-            end_t = float(options.clipEnd) if options.clipEnd is not None else float("inf")
-            opts["download_ranges"] = lambda info_dict, ydl: [{"start_time": start_t, "end_time": end_t}]
-            opts["force_keyframes_at_cuts"] = True
-
-        # YouTube SponsorBlock postprocessor
-        if platform == "youtube" and options.sponsorblockAction != "none":
-            cats = options.sponsorblockCategories or ["sponsor"]
-            opts["postprocessors"].append({"key": "SponsorBlock", "categories": cats})
-            if options.sponsorblockAction == "remove":
-                opts["postprocessors"].append({"key": "ModifyChapters", "remove_sponsor_segments": cats})
-            elif options.sponsorblockAction == "mark":
-                opts["postprocessors"].append({"key": "ModifyChapters", "sponsorblock_chapter_title": "[SponsorBlock]: %(category_names)l"})
+        opts["progress_hooks"] = [_progress_hook]
+        opts["postprocessor_hooks"] = [_pp_hook]
 
         try:
             yt_dlp = _import_yt_dlp()

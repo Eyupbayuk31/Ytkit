@@ -152,6 +152,15 @@ def build_failed_xml(job: dict[str, Any]) -> str:
     if err.startswith("AUTH_REQUIRED:"):
         err = "Bu içerik oturum istiyor. Eklentiden bir kez izin vermen gerekiyor."
     err = err.splitlines()[0][:160]
+    job_id = str(job.get("id") or "").strip()
+    actions = ""
+    if job_id:
+        retry_uri = f"savekit://retry/{job_id}"
+        actions = (
+            "<actions>"
+            f"<action content=\"Tekrar dene\" activationType=\"protocol\" arguments={quoteattr(retry_uri)}/>"
+            "</actions>"
+        )
     return (
         "<toast>"
         "<visual><binding template=\"ToastGeneric\">"
@@ -160,6 +169,7 @@ def build_failed_xml(job: dict[str, Any]) -> str:
         f"<text>{escape(platform_name(job.get('platform')))} · {escape(err)}</text>"
         "<text placement=\"attribution\">SaveKit · panelden tekrar deneyebilirsin</text>"
         "</binding></visual>"
+        f"{actions}"
         "</toast>"
     )
 

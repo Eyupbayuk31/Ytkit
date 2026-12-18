@@ -132,11 +132,16 @@ class DownloadOptions(BaseModel):
     subtitles: list[str] = Field(default_factory=list)
     autoSubtitles: bool = False
     embedSubtitles: bool = False
-    subtitleFormat: Literal["srt", "vtt"] = "srt"
+    subtitleFormat: Literal["srt", "vtt", "ass"] = "srt"
     clipStart: float | None = None
     clipEnd: float | None = None
+    splitChapters: bool = False
+    selectedChapters: list[int] = Field(default_factory=list)
     sponsorblockAction: Literal["none", "remove", "mark"] = "none"
     sponsorblockCategories: list[str] = Field(default_factory=lambda: ["sponsor"])
+    audioNormalize: bool = False
+    trimSilence: bool = False
+    squareThumbnail: bool = False
     slideshowToVideo: bool = False
     gifConvert: bool = False
     useArchive: bool = True

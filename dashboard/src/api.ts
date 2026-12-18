@@ -121,6 +121,8 @@ export interface UserSettings {
   notifications?: 'all' | 'completed' | 'off';
   useArchive: boolean;
   playlistAsChildJobs?: boolean;
+  storageQuotaGb?: number | null;
+  autoCleanupDays?: number | null;
   appUpdates?: 'notify' | 'auto' | 'off';
   engineUpdates?: 'auto' | 'notify' | 'off';
   engineChannel?: 'stable' | 'nightly';
@@ -339,13 +341,53 @@ export interface DownloadOptionsInput {
   subtitles?: string[];
   autoSubtitles?: boolean;
   embedSubtitles?: boolean;
-  subtitleFormat?: 'srt' | 'vtt';
+  subtitleFormat?: 'srt' | 'vtt' | 'ass';
   clipStart?: number | null;
   clipEnd?: number | null;
+  splitChapters?: boolean;
+  selectedChapters?: number[];
+  audioNormalize?: boolean;
+  trimSilence?: boolean;
+  squareThumbnail?: boolean;
   sponsorblockAction?: 'none' | 'remove' | 'mark';
   sponsorblockCategories?: string[];
   playlistRange?: string | null;
   slideshowToVideo?: boolean;
+}
+
+export interface SubscriptionRecord {
+  id: string;
+  url: string;
+  platform: string;
+  title: string | null;
+  intervalMin: number;
+  lastCheckedAt: string | null;
+  lastItemId: string | null;
+  filters: Record<string, unknown>;
+  preset: string | null;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface StorageStatus {
+  downloadDir: string;
+  usedBytes: number;
+  fileCount: number;
+  storageQuotaGb: number | null;
+  quotaBytes: number | null;
+  percentUsed: number | null;
+  quotaWarning: boolean;
+  freeDiskBytes: number | null;
+  autoCleanupDays: number | null;
+}
+
+export interface ApiTokenRecord {
+  id: string;
+  name: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
 }
 
 export function isHttpUrl(text: string): boolean {

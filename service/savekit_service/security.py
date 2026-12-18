@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import re
 import secrets
@@ -233,15 +234,62 @@ class PairRequests:
         return status_
 
 
+def hash_api_token(raw_token: str) -> str:
+    return hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
+
+
 def require_token(
     request: Request,
     x_savekit_token: str | None = Header(default=None, alias="X-SaveKit-Token"),
 ) -> str:
     expected: str = request.app.state.config.token
     provided = x_savekit_token or request.query_params.get("token")
-    if not provided or not secrets.compare_digest(provided, expected):
+    if provided and secrets.compare_digest(provided, expected):
+        return provided
+    # Scoped tokens cannot access admin/settings endpoints
+    if provided and hasattr(request.app.state, "db"):
+        scoped = request.app.state.db.find_active_api_token_by_hash(hash_api_token(provided))
+        if scoped is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bu API anahtarının bu işlem için yetkisi yok.",
+            )
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Geçersiz veya eksik SaveKit erişim belirteci.",
+    )
+
+
+def require_scoped_token(required_scope: str):
+    """Dependency allowing either the master token or an active API token carrying `required_scope` (F32.9)."""
+
+    def _dep(
+        request: Request,
+        x_savekit_token: str | None = Header(default=None, alias="X-SaveKit-Token"),
+    ) -> str:
+        expected: str = request.app.state.config.token
+        provided = x_savekit_token or request.query_params.get("token")
+        if not provided:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Geçersiz veya eksik SaveKit erişim belirteci.",
+            )
+        if secrets.compare_digest(provided, expected):
+            return provided
+        if hasattr(request.app.state, "db"):
+            rec = request.app.state.db.find_active_api_token_by_hash(hash_api_token(provided))
+            if rec is not None:
+                scopes = rec.get("scopes") or []
+                if required_scope in scopes or "admin" in scopes:
+                    request.app.state.db.touch_api_token(rec["id"])
+                    return provided
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Bu API anahtarı '{required_scope}' kapsamına sahip değil.",
+                )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Geçersiz veya eksik SaveKit erişim belirteci.",
         )
-    return provided
+
+    return _dep

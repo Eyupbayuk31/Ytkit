@@ -50,6 +50,7 @@ Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden
 Filename: "schtasks.exe"; Parameters: "/Delete /TN SaveKitLocalService /F"; Flags: runhidden; RunOnceId: "DeleteSaveKitTask"
 Filename: "reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v SaveKit /f"; Flags: runhidden; RunOnceId: "DeleteSaveKitRunKey"
 Filename: "reg.exe"; Parameters: "delete HKCU\Software\Classes\AppUserModelId\SaveKit.Downloader /f"; Flags: runhidden; RunOnceId: "DeleteSaveKitAumid"
+Filename: "reg.exe"; Parameters: "delete HKCU\Software\Classes\savekit /f"; Flags: runhidden; RunOnceId: "DeleteSaveKitUriScheme"
 
 [UninstallDelete]
 ; Uygulama, motorlar, loglar ve geçici dosyalar temizlenir.

@@ -21,6 +21,7 @@ Get-Process -Name "SaveKitService" -ErrorAction SilentlyContinue | Stop-Process 
 # 2. Remove autostart entries (HKCU Run key + legacy Task Scheduler) and Toast AppUserModelId
 reg.exe delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "SaveKit" /f 2>$null | Out-Null
 reg.exe delete "HKCU\Software\Classes\AppUserModelId\SaveKit.Downloader" /f 2>$null | Out-Null
+reg.exe delete "HKCU\Software\Classes\savekit" /f 2>$null | Out-Null
 schtasks.exe /Delete /TN "SaveKitLocalService" /F 2>$null | Out-Null
 
 # 3. Remove application data, engines/runtime, panel-window profile, logs, and config (NEVER touches Downloads\SaveKit)

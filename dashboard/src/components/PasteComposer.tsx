@@ -115,9 +115,15 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
   const [selectedItems, setSelectedItems] = useState<number[]>([]);
   const [subs, setSubs] = useState<string[]>([]);
   const [embedSubs, setEmbedSubs] = useState(false);
-  const [subFormat, setSubFormat] = useState<'srt' | 'vtt'>('srt');
+  const [autoSubs, setAutoSubs] = useState(false);
+  const [subFormat, setSubFormat] = useState<'srt' | 'vtt' | 'ass'>('srt');
   const [clipStart, setClipStart] = useState('');
   const [clipEnd, setClipEnd] = useState('');
+  const [splitChapters, setSplitChapters] = useState(false);
+  const [selectedChapters, setSelectedChapters] = useState<number[]>([]);
+  const [audioNormalize, setAudioNormalize] = useState(false);
+  const [trimSilence, setTrimSilence] = useState(false);
+  const [squareThumbnail, setSquareThumbnail] = useState(false);
   const [sponsorAction, setSponsorAction] = useState<'none' | 'remove' | 'mark'>('none');
   const [playlistRange, setPlaylistRange] = useState('');
 
@@ -153,8 +159,14 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
       const tr = data.subtitles.find((s) => s.lang.startsWith('tr') && !s.auto) ?? data.subtitles.find((s) => !s.auto);
       setSubs(tr ? [tr.lang] : []);
       setEmbedSubs(false);
+      setAutoSubs(false);
       setClipStart('');
       setClipEnd('');
+      setSplitChapters(false);
+      setSelectedChapters([]);
+      setAudioNormalize(false);
+      setTrimSilence(false);
+      setSquareThumbnail(false);
       setPlaylistRange('');
       const sb = settings?.sponsorblock?.sponsor;
       setSponsorAction(data.platform === 'youtube' && sb === 'auto' ? 'remove' : 'none');
@@ -238,18 +250,33 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
             quality,
             formatId: selectedVideo?.formatId ?? null,
             subtitles: embedSubs ? subs : [],
+            autoSubtitles: autoSubs,
+            subtitleFormat: subFormat,
             embedSubtitles: embedSubs && subs.length > 0,
+            splitChapters,
+            selectedChapters: selectedChapters.length > 0 ? selectedChapters : undefined,
           },
           items,
         };
       case 'audio':
-        return { options: { ...base, mode: 'audio' }, items };
+        return {
+          options: {
+            ...base,
+            mode: 'audio',
+            splitChapters,
+            selectedChapters: selectedChapters.length > 0 ? selectedChapters : undefined,
+            audioNormalize,
+            trimSilence,
+            squareThumbnail,
+          },
+          items,
+        };
       case 'image':
         return { options: { ...base, mode: 'image' }, items };
       case 'thumbnail':
-        return { options: { ...base, mode: 'thumbnail' }, items: null };
+        return { options: { ...base, mode: 'thumbnail', squareThumbnail }, items: null };
       case 'subtitle':
-        return { options: { ...base, mode: 'subtitle', subtitles: subs, subtitleFormat: subFormat }, items: null };
+        return { options: { ...base, mode: 'subtitle', subtitles: subs, autoSubtitles: autoSubs, subtitleFormat: subFormat }, items: null };
       case 'clip':
         return {
           options: {
@@ -613,6 +640,24 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
                             {embedSubs ? <SubtitleChips info={info} subs={subs} setSubs={setSubs} /> : null}
                           </OptionRow>
                         ) : null}
+                        {info.chapters.length > 0 ? (
+                          <OptionRow label="Bölümler">
+                            <Switch checked={splitChapters} onChange={setSplitChapters} label="Her bölümü ayrı dosya olarak böl" />
+                            {info.chapters.map((ch, idx) => (
+                              <Chip
+                                key={idx}
+                                selected={selectedChapters.includes(idx)}
+                                onClick={() =>
+                                  setSelectedChapters((prev) =>
+                                    prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx].sort((a, b) => a - b),
+                                  )
+                                }
+                              >
+                                {formatDuration(ch.startTime)} · {ch.title}
+                              </Chip>
+                            ))}
+                          </OptionRow>
+                        ) : null}
                       </>
                     ) : (
                       <OptionRow label="Aralık">
@@ -652,13 +697,23 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
                 )}
 
                 {tab === 'audio' && (
-                  <OptionRow label="Biçim">
-                    {AUDIO_CHOICES.map((c) => (
-                      <Chip key={c.key} selected={audioKey === c.key} onClick={() => setAudioKey(c.key)}>
-                        {c.label}
-                      </Chip>
-                    ))}
-                  </OptionRow>
+                  <>
+                    <OptionRow label="Biçim">
+                      {AUDIO_CHOICES.map((c) => (
+                        <Chip key={c.key} selected={audioKey === c.key} onClick={() => setAudioKey(c.key)}>
+                          {c.label}
+                        </Chip>
+                      ))}
+                    </OptionRow>
+                    <OptionRow label="Ses işleme">
+                      <Switch checked={audioNormalize} onChange={setAudioNormalize} label="Ses normalizasyonu (loudnorm)" />
+                      <Switch checked={trimSilence} onChange={setTrimSilence} label="Başlangıç sessizliğini kırp" />
+                      <Switch checked={squareThumbnail} onChange={setSquareThumbnail} label="Kapağı 1:1 kare kırp" />
+                      {info.chapters.length > 0 ? (
+                        <Switch checked={splitChapters} onChange={setSplitChapters} label="Bölümleri ayrı parça olarak böl" />
+                      ) : null}
+                    </OptionRow>
+                  </>
                 )}
 
                 {tab === 'image' && (
@@ -679,9 +734,14 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
                 )}
 
                 {tab === 'thumbnail' && (
-                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                    {info.thumbnails.length} kapak bulundu; en yüksek çözünürlüklüsü indirilir.
-                  </p>
+                  <>
+                    <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                      {info.thumbnails.length} kapak bulundu; en yüksek çözünürlüklüsü indirilir.
+                    </p>
+                    <OptionRow label="Kırpma">
+                      <Switch checked={squareThumbnail} onChange={setSquareThumbnail} label="Kapağı 1:1 kare kırp" />
+                    </OptionRow>
+                  </>
                 )}
 
                 {tab === 'subtitle' && (
@@ -698,8 +758,10 @@ export const PasteComposer = forwardRef<PasteComposerHandle, Props>(function Pas
                         options={[
                           { value: 'srt', label: 'SRT' },
                           { value: 'vtt', label: 'VTT' },
+                          { value: 'ass', label: 'ASS' },
                         ]}
                       />
+                      <Switch checked={autoSubs} onChange={setAutoSubs} label="Otomatik altyazıları dahil et" />
                     </OptionRow>
                   </>
                 )}
