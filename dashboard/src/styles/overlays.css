@@ -1,0 +1,200 @@
+
+/* Service-down banner: sits above everything, including the setup wizard. */
+.service-down {
+  position: fixed;
+  z-index: 90;
+  top: 14px;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  max-width: calc(100vw - 32px);
+  margin-inline: auto;
+  padding: 11px 16px;
+  border: 1px solid color-mix(in srgb, var(--err) 35%, var(--border));
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px -14px rgba(10, 20, 18, 0.4);
+  font-size: 13px;
+}
+
+.service-down strong {
+  color: var(--err);
+}
+
+.service-down-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--err);
+  animation: sk-pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .service-down-dot {
+    animation: none;
+  }
+}
+
+/* One-click pairing request */
+.pair-approval {
+  display: grid;
+  gap: 10px;
+}
+
+.pair-approval--floating {
+  position: fixed;
+  z-index: 85;
+  right: 20px;
+  bottom: 20px;
+  width: min(460px, calc(100vw - 32px));
+}
+
+.pair-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 18px 40px -22px rgba(10, 30, 26, 0.45);
+}
+
+.pair-card-icon {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.pair-card-ring {
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  animation: pair-ring 1.8s var(--ease-out) infinite;
+}
+
+@keyframes pair-ring {
+  from {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+.pair-card-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pair-card-text strong {
+  font-size: 14px;
+}
+
+.pair-card-text span {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.pair-card-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+@media (max-width: 560px) {
+  .pair-card {
+    flex-wrap: wrap;
+  }
+
+  .pair-card-actions {
+    justify-content: flex-end;
+    width: 100%;
+  }
+}
+
+.copy-code-icon {
+  display: inline-grid;
+  width: 13px;
+  height: 13px;
+  place-items: center;
+}
+
+.copy-code[data-copied] {
+  border-color: color-mix(in srgb, var(--ok) 50%, var(--border));
+  color: var(--ok);
+}
+
+.pair-fallback-wiz {
+  margin-top: 14px;
+}
+
+.pair-fallback-wiz > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.pair-fallback-wiz[open] > summary {
+  margin-bottom: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pair-card-ring {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+/* Recent downloads: row = play button + folder button */
+.rail-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rail-recent-row .rail-recent-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.rail-recent-folder {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.rail-recent-folder:hover {
+  background: var(--surface-subtle);
+  color: var(--fg);
+}
+
+.rail-recent-folder:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

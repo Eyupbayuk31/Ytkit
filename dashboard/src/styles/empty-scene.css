@@ -1,0 +1,139 @@
+
+/* ── Empty queue scene ─────────────────────────────────────────────────── */
+.empty-queue {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  align-items: center;
+  gap: 32px;
+  min-height: 250px;
+  padding: 28px 34px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  overflow: hidden;
+}
+
+.empty-scene {
+  position: relative;
+  height: 180px;
+}
+
+.empty-scene-glow {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  width: 200px;
+  height: 120px;
+  margin-left: -100px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--accent-soft), transparent);
+}
+
+.empty-card {
+  position: absolute;
+  left: 50%;
+  top: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1;
+  width: 48px;
+  height: 60px;
+  margin-left: -24px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 6px 16px -8px rgba(10, 30, 26, 0.35);
+}
+
+/* Tray front sits above the cards, so they look like they drop inside it. */
+.empty-tray {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: 16px;
+  width: 196px;
+  height: 46px;
+  margin-left: -98px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-top: none;
+  border-radius: 0 0 16px 16px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--surface) 94%, var(--accent)),
+    color-mix(in srgb, var(--surface) 84%, var(--accent))
+  );
+  box-shadow: 0 14px 24px -16px rgba(10, 40, 34, 0.45);
+}
+
+.empty-tray-lip {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 61px;
+  width: 214px;
+  height: 3px;
+  margin-left: -107px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.empty-copy h3 {
+  margin: 0 0 6px;
+  font: 500 24px/1.2 var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+.empty-copy p {
+  margin: 0;
+  max-width: 54ch;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.empty-sites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.empty-sites li {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.empty-sites .empty-sites-more {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .empty-queue {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    padding: 18px;
+    text-align: center;
+  }
+  .empty-copy p {
+    margin: 0 auto;
+  }
+  .empty-sites {
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-health-ring {
+    animation: none;
+    opacity: 0;
+  }
+}

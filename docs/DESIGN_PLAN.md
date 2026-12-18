@@ -450,6 +450,14 @@ Her aşama ayrı commit. Her aşama sonunda açık/koyu × 1280/1440/1920 ekran 
 
 ---
 
+## 10.5 İlerleme
+
+| Aşama | Durum |
+| --- | --- |
+| D1 Temel | Tamam: `design/tokens.css` (stone/ink/seal ölçekleri, anlamsal katman, boşluk, köşe, gölge, hareket), yazı tipleri yerel (`@fontsource-variable`), `styles.css` → `styles/` altında 14 parça, koyu varsayılan tema (`savekit_theme_pref`), App içindeki inline style'lar sınıflara taşındı (kalan: dinamik ilerleme çubuğu; `PasteComposer` D4'te). |
+| D3 Kabuk ve modlar | Tamam: `developerMode` (servis + panel + eklenti popup), `GET /api/settings/defaults`, `POST /api/settings/reset-advanced`, basit 4 / geliştirici 9 öğeli gruplu menü, Geçmiş → Kütüphane "Son indirilenler", Sistem + Platformlar + Loglar → Sağlık, 8 satırlık basit Ayarlar, anında kaydetme + `UnsavedBar` + Ctrl+S, Kuyruk'ta "Başarısız" bölümü ve tek satırlık sorun şeridi, insan dilinde hata cümleleri. Komut paleti ve kısayollar D3'ten D4'e kaydı. |
+| D2, D4–D9 | Sırada. |
+
 ## 11. Verilen kararlar
 
 1. **Vurgu rengi:** mürekkep-teal korunuyor (kullanıcı).

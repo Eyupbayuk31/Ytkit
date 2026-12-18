@@ -1,5 +1,8 @@
 export interface EngineVersion {
-  installed: boolean;
+  /** Missing on the "jsRuntime" entry, which reports `usable` instead. */
+  installed?: boolean;
+  usable?: boolean;
+  name?: string;
   version: string | null;
   path?: string | null;
 }
@@ -167,6 +170,8 @@ export interface UserSettings {
   perDomainConcurrency?: Record<string, number>;
   presets: Record<string, Record<string, unknown>>;
   sponsorblock: Record<string, string>;
+  /** Shows advanced menus and settings in the panel and extension. Off by default. */
+  developerMode?: boolean;
 }
 
 export interface UpdatesStatus {

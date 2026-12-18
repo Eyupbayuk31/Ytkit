@@ -1,0 +1,184 @@
+
+/* Toasts */
+.toast-stack {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 12px 10px 13px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.toast-icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.toast-info .toast-icon { color: var(--accent); }
+.toast-err .toast-icon { color: var(--err); }
+
+.toast-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.toast-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.toast-body {
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toast-close {
+  display: inline-flex;
+  border: none;
+  background: none;
+  padding: 4px;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.toast-timer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0.45;
+  transform-origin: left center;
+  animation-name: sk-toast-timer;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.toast-err .toast-timer { background: var(--err); }
+.toast-ok .toast-timer { background: var(--ok); }
+
+.toast:hover .toast-timer {
+  animation-play-state: paused;
+}
+
+@keyframes sk-toast-timer {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+@media (max-width: 900px) {
+  .stats-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stat-tile-wide {
+    grid-column: 1 / -1;
+    order: -1;
+  }
+  .composer-hint {
+    display: none;
+  }
+  .preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .option-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .composer-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .toast-stack {
+    right: 16px;
+    bottom: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switch,
+  .segmented-btn,
+  .chip,
+  .item-tile,
+  .icon-btn,
+  .fade-img {
+    transition: none;
+  }
+  .fade-img {
+    transform: none;
+  }
+  .skeleton,
+  .spin {
+    animation: none;
+  }
+  /* The timer still runs (it dismisses the toast) but is not shown moving. */
+  .toast-timer {
+    opacity: 0;
+  }
+}
+
+/* Responsive refinements for the composer, stats and history toolbar */
+.history-toolbar .filters-row {
+  flex: 1 1 360px;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+
+.history-toolbar .filters-row .input {
+  flex: 1 1 220px;
+  width: auto;
+}
+
+.history-toolbar .filters-row .select {
+  flex: 0 0 170px;
+  width: auto;
+}
+
+@media (max-width: 900px) {
+  .stats-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .preview {
+    grid-template-columns: 148px minmax(0, 1fr);
+    gap: 12px;
+  }
+  .preview-title {
+    font-size: 17px;
+  }
+}
+
+@media (max-width: 560px) {
+  .stats-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preview {
+    grid-template-columns: 112px minmax(0, 1fr);
+  }
+  .history-toolbar .filters-row {
+    flex-wrap: wrap;
+  }
+}

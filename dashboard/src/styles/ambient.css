@@ -1,0 +1,113 @@
+
+/*
+ * Ambient background: three slow drifting colour pools (Motion, transform only),
+ * a faint dot grid and film grain. Neutral tones + the single accent; no neon, no purple-blue.
+ */
+:root {
+  --pool-a: rgba(14, 98, 81, 0.24);
+  --pool-b: rgba(150, 120, 80, 0.17);
+  --pool-c: rgba(52, 120, 104, 0.17);
+  --grid-dot: rgba(19, 25, 23, 0.075);
+  --grain-opacity: 0.045;
+  --ribbon-a: rgba(14, 98, 81, 0.13);
+  --ribbon-b: rgba(170, 140, 95, 0.1);
+  --sheen: rgba(255, 255, 255, 0.38);
+}
+
+[data-theme='dark'] {
+  --pool-a: rgba(45, 212, 191, 0.15);
+  --pool-b: rgba(214, 180, 130, 0.085);
+  --pool-c: rgba(120, 170, 155, 0.1);
+  --grid-dot: rgba(236, 241, 238, 0.06);
+  --grain-opacity: 0.06;
+  --ribbon-a: rgba(45, 212, 191, 0.085);
+  --ribbon-b: rgba(214, 180, 130, 0.05);
+  --sheen: rgba(255, 255, 255, 0.035);
+}
+
+.ambient-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ambient-parallax {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+}
+
+.ambient-pool {
+  position: absolute;
+  border-radius: 50%;
+  will-change: transform;
+}
+
+.ambient-pool-a {
+  width: 760px;
+  height: 760px;
+  top: -260px;
+  right: -120px;
+  background: radial-gradient(circle closest-side, var(--pool-a) 0%, color-mix(in srgb, var(--pool-a) 45%, transparent) 45%, transparent 100%);
+}
+
+.ambient-pool-b {
+  width: 820px;
+  height: 820px;
+  bottom: -360px;
+  left: 4%;
+  background: radial-gradient(circle closest-side, var(--pool-b) 0%, color-mix(in srgb, var(--pool-b) 45%, transparent) 45%, transparent 100%);
+}
+
+.ambient-pool-c {
+  width: 600px;
+  height: 600px;
+  top: 30%;
+  left: 38%;
+  background: radial-gradient(circle closest-side, var(--pool-c) 0%, color-mix(in srgb, var(--pool-c) 45%, transparent) 45%, transparent 100%);
+}
+
+.ambient-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+/* Long soft aurora band in the accent + warm sand; neutral palette, no neon. */
+.ambient-ribbon {
+  position: absolute;
+  top: 18%;
+  left: 12%;
+  width: 1500px;
+  height: 420px;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse closest-side,
+    var(--ribbon-a) 0%,
+    color-mix(in srgb, var(--ribbon-b) 70%, transparent) 48%,
+    transparent 100%
+  );
+  will-change: transform;
+}
+
+/* A slow diagonal light sweep that crosses the screen now and then. */
+.ambient-sheen {
+  position: absolute;
+  top: -20%;
+  left: 0;
+  width: 46vw;
+  height: 140%;
+  background: linear-gradient(100deg, transparent 0%, var(--sheen) 50%, transparent 100%);
+  transform-origin: center;
+  rotate: 12deg;
+  will-change: transform, opacity;
+}
+
+.ambient-grain {
+  position: absolute;
+  inset: 0;
+  opacity: var(--grain-opacity);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+

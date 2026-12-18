@@ -1,0 +1,213 @@
+/*
+ * SaveKit design tokens (v2, "Mürekkep ve Kâğıt 2.0").
+ *
+ * One source for colour, type, space, radius, elevation and motion.
+ * Dark is the default theme (index.html ships data-theme="dark"); light is opt-in.
+ * Rules (ADR-007/009/011/012): one ink-teal accent, warm stone neutrals, a rare amber "seal",
+ * no neon, no gradients as decoration, transform/opacity-only motion, reduced-motion respected.
+ *
+ * Layers:
+ *   1. Scales      --stone-0..11, --ink-1..9, --seal-*   (raw, per theme)
+ *   2. Semantics   --bg, --surface-1..3, --line, --text, --focus, --ok/warn/err ...
+ *   3. Legacy      --surface, --border, --fg, --muted ... (aliases kept for older CSS)
+ */
+
+/* ── Theme-independent ─────────────────────────────────────────────────── */
+:root {
+  /* Type */
+  --font-display: 'Newsreader Variable', 'Newsreader', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --text-display: 34px;
+  --leading-display: 38px;
+  --text-title: 20px;
+  --leading-title: 26px;
+  --text-body: 14px;
+  --leading-body: 21px;
+  --text-small: 12.5px;
+  --leading-small: 18px;
+  --text-label: 12px;
+  --leading-label: 16px;
+
+  /* Space: 4 pt grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --space-9: 48px;
+  --space-10: 64px;
+
+  /* Radius */
+  --radius-s: 8px;
+  --radius-m: 12px;
+  --radius-l: 16px;
+  --radius-full: 999px;
+
+  /* Controls & density */
+  --control-h: 36px;
+  --control-h-sm: 30px;
+  --row-h: 44px;
+
+  /* Motion */
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
+  --dur-4: 520ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* Layers */
+  --z-backdrop: 0;
+  --z-shell: 1;
+  --z-sticky: 20;
+  --z-popover: 60;
+  --z-modal: 80;
+  --z-toast: 90;
+  --z-alert: 100;
+}
+
+[data-density='compact'] {
+  --control-h: 32px;
+  --row-h: 36px;
+}
+
+/* ── Light theme ───────────────────────────────────────────────────────── */
+:root {
+  color-scheme: light;
+
+  --stone-0: #ffffff;
+  --stone-1: #f3f5f4;
+  --stone-2: #ebefed;
+  --stone-3: #e3e8e5;
+  --stone-4: #dce2df;
+  --stone-5: #ccd4d0;
+  --stone-6: #b4beb9;
+  --stone-7: #8a9690;
+  --stone-8: #66736d;
+  --stone-9: #52605a;
+  --stone-10: #2e3833;
+  --stone-11: #131917;
+
+  --ink-1: #e8f3f0;
+  --ink-2: #cfe7e0;
+  --ink-3: #9fcdc1;
+  --ink-4: #5fae9c;
+  --ink-5: #1f8670;
+  --ink-6: #0e6251;
+  --ink-7: #0a4b3e;
+  --ink-8: #08382f;
+  --ink-9: #052620;
+
+  --seal: #a8691a;
+  --seal-soft: rgba(168, 105, 26, 0.12);
+
+  --bg: var(--stone-1);
+  --surface-1: var(--stone-0);
+  --surface-2: var(--stone-2);
+  --surface-3: var(--stone-0);
+  --line: var(--stone-4);
+  --line-strong: var(--stone-5);
+  --text: var(--stone-11);
+  --text-muted: var(--stone-9);
+  --text-faint: var(--stone-8);
+
+  --accent: var(--ink-6);
+  --accent-hover: var(--ink-7);
+  --accent-soft: rgba(14, 98, 81, 0.09);
+  --accent-line: rgba(14, 98, 81, 0.28);
+  --on-accent: #ffffff;
+  --focus: var(--ink-5);
+
+  --ok: #157347;
+  --ok-soft: rgba(21, 115, 71, 0.11);
+  --ok-line: rgba(21, 115, 71, 0.3);
+  --warn: #a16207;
+  --warn-soft: rgba(161, 98, 7, 0.12);
+  --warn-line: rgba(161, 98, 7, 0.32);
+  --err: #b42318;
+  --err-soft: rgba(180, 35, 24, 0.1);
+  --err-line: rgba(180, 35, 24, 0.3);
+
+  --shadow-1: 0 1px 2px rgba(19, 25, 23, 0.06), 0 1px 1px rgba(19, 25, 23, 0.04);
+  --shadow-2: 0 6px 16px -4px rgba(19, 25, 23, 0.1), 0 2px 4px rgba(19, 25, 23, 0.04);
+  --shadow-3: 0 24px 48px -16px rgba(19, 25, 23, 0.24), 0 6px 12px rgba(19, 25, 23, 0.06);
+  --scrim: rgba(19, 25, 23, 0.38);
+}
+
+/* ── Dark theme (default) ──────────────────────────────────────────────── */
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --stone-0: #0b0f0e;
+  --stone-1: #0f1413;
+  --stone-2: #131a18;
+  --stone-3: #161d1b;
+  --stone-4: #1d2623;
+  --stone-5: #222c29;
+  --stone-6: #27332f;
+  --stone-7: #34413c;
+  --stone-8: #74827c;
+  --stone-9: #93a39c;
+  --stone-10: #c5d0cb;
+  --stone-11: #ecf1ee;
+
+  --ink-1: #0d2622;
+  --ink-2: #103530;
+  --ink-3: #12534a;
+  --ink-4: #11756a;
+  --ink-5: #14b8a6;
+  --ink-6: #2dd4bf;
+  --ink-7: #5eead4;
+  --ink-8: #99f6e4;
+  --ink-9: #ccfbf1;
+
+  --seal: #e2b45e;
+  --seal-soft: rgba(226, 180, 94, 0.14);
+
+  --bg: var(--stone-1);
+  --surface-1: var(--stone-3);
+  --surface-2: var(--stone-4);
+  --surface-3: var(--stone-5);
+  --line: var(--stone-6);
+  --line-strong: var(--stone-7);
+  --text: var(--stone-11);
+  --text-muted: var(--stone-9);
+  --text-faint: var(--stone-8);
+
+  --accent: var(--ink-6);
+  --accent-hover: var(--ink-5);
+  --accent-soft: rgba(45, 212, 191, 0.12);
+  --accent-line: rgba(45, 212, 191, 0.32);
+  --on-accent: #08201d;
+  --focus: var(--ink-6);
+
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.13);
+  --ok-line: rgba(52, 211, 153, 0.32);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.13);
+  --warn-line: rgba(251, 191, 36, 0.32);
+  --err: #f87171;
+  --err-soft: rgba(248, 113, 113, 0.13);
+  --err-line: rgba(248, 113, 113, 0.32);
+
+  --shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --shadow-2: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 8px 20px -6px rgba(0, 0, 0, 0.5);
+  --shadow-3: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 28px 56px -16px rgba(0, 0, 0, 0.66);
+  --scrim: rgba(4, 7, 6, 0.62);
+}
+
+/* ── Legacy aliases (older component CSS reads these) ──────────────────── */
+:root,
+[data-theme='dark'] {
+  --surface: var(--surface-1);
+  --surface-subtle: var(--surface-2);
+  --border: var(--line);
+  --fg: var(--text);
+  --muted: var(--text-muted);
+}

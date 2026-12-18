@@ -50,7 +50,8 @@ export function QueueRail({
   health: HealthResponse | null;
   onOpenFolder: (jobId: string) => void;
   onOpenFile: (jobId: string) => void;
-  onShowPlatforms: () => void;
+  /** Missing in simple mode: the health page is a developer option there. */
+  onShowPlatforms?: () => void;
   onShowHistory: () => void;
 }) {
   const reduce = useReducedMotion();
@@ -139,7 +140,7 @@ export function QueueRail({
           <span className="rail-title">Son indirilenler</span>
           {completed.length > 0 ? (
             <button type="button" className="rail-link" onClick={onShowHistory}>
-              Geçmiş <ArrowUpRight size={12} strokeWidth={2} />
+              Tümü <ArrowUpRight size={12} strokeWidth={2} />
             </button>
           ) : null}
         </header>
@@ -182,9 +183,11 @@ export function QueueRail({
         <motion.section className="rail-card" {...card(2)}>
           <header className="rail-head">
             <span className="rail-title">Platform durumu</span>
-            <button type="button" className="rail-link" onClick={onShowPlatforms}>
-              Ayrıntı <ArrowUpRight size={12} strokeWidth={2} />
-            </button>
+            {onShowPlatforms ? (
+              <button type="button" className="rail-link" onClick={onShowPlatforms}>
+                Ayrıntı <ArrowUpRight size={12} strokeWidth={2} />
+              </button>
+            ) : null}
           </header>
           <ul className="rail-health">
             {platforms.map(([key, item]) => (

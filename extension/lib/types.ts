@@ -139,6 +139,8 @@ export interface UserSettings {
   clipboardAction?: 'notify' | 'queue' | 'panel';
   hoverButtonEnabled: boolean;
   hoverButtonDisabledDomains: string[];
+  /** Advanced popup sections (detected streams) show only when this is on. */
+  developerMode?: boolean;
   notifications?: 'all' | 'completed' | 'off';
   useArchive: boolean;
   profileRateLimitDelaySec: number;

@@ -76,5 +76,12 @@
   "platform.action": "İşlem",
   "platform.warnings": "Site adaptör uyarıları",
   "platform.ok": "Tüm site adaptörleri normal çalışıyor.",
-  "logs.empty": "Henüz log kaydı yok."
+  "logs.empty": "Henüz log kaydı yok.",
+  "nav.health": "Sağlık",
+  "nav.group.download": "İndir",
+  "nav.group.automation": "Otomasyon",
+  "nav.group.tools": "Araçlar",
+  "nav.group.system": "Sistem",
+  "library.tab.items": "Kütüphane",
+  "library.tab.recent": "Son indirilenler"
 }

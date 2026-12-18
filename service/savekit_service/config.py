@@ -192,6 +192,9 @@ class UserSettings(BaseModel):
     language: Literal["auto", "tr", "en"] = "auto"
     customRecipes: list[dict[str, Any]] = Field(default_factory=list)
     experimentalTranscription: bool = False
+    # Panel/extension show advanced menus and settings only when this is on.
+    # Turning it off hides them again; it never resets any value.
+    developerMode: bool = False
     profileRateLimitDelaySec: float = Field(default=1.5, ge=0.0, le=30.0)
     resumeInterruptedOnStart: bool = True
     retry: RetrySettings = Field(default_factory=RetrySettings)
@@ -246,6 +249,41 @@ def upgrade_settings_dict(raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         changed = True
 
     return data, changed
+
+
+# Settings the simple interface shows, or that hold the user's own content (rules, recipes,
+# per-site choices). "Reset advanced settings" never touches these.
+SIMPLE_SETTINGS_KEYS: frozenset[str] = frozenset(
+    {
+        "settingsVersion",
+        "downloadDir",
+        "presets",
+        "sponsorblock",
+        "notifications",
+        "autoStart",
+        "language",
+        "developerMode",
+        "rules",
+        "customRecipes",
+        "hoverButtonDisabledDomains",
+    }
+)
+
+
+def advanced_settings_changed(current: UserSettings) -> list[str]:
+    """Names of advanced (hidden in simple mode) settings that differ from their defaults."""
+    defaults = UserSettings().model_dump()
+    values = current.model_dump()
+    return sorted(k for k, v in defaults.items() if k not in SIMPLE_SETTINGS_KEYS and values.get(k) != v)
+
+
+def reset_advanced_settings(current: UserSettings) -> UserSettings:
+    """Return ``current`` with every advanced setting set back to its default (no merging)."""
+    defaults = UserSettings().model_dump()
+    values = current.model_dump()
+    for key in advanced_settings_changed(current):
+        values[key] = defaults[key]
+    return UserSettings.model_validate(values)
 
 
 def merge_settings_patch(current: UserSettings, patch: dict[str, Any]) -> dict[str, Any]:

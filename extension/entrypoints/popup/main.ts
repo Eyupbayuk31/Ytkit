@@ -184,8 +184,8 @@ async function init() {
     }
   });
 
-  // Detected network streams (m3u8/mpd/mp4)
-  if (tab?.id != null) {
+  // Detected network streams (m3u8/mpd/mp4): an advanced tool, shown only with developer options on.
+  if (tab?.id != null && unifiedSettings.developerMode === true) {
     try {
       const s = await sendMsg<{ streams: DetectedStream[] }>({ type: 'SAVEKIT_GET_STREAMS', tabId: tab.id });
       if (s.streams.length > 0) {

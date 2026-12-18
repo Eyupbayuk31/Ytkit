@@ -1,0 +1,18 @@
+/*
+ * Dashboard stylesheet entry. Order matters: tokens → base → backdrop → shell/components → features → overlays.
+ * Each part owns one area; page-specific layout lives next to its area, not in one 3000-line file.
+ */
+@import '../design/tokens.css';
+@import './base.css';
+@import './ambient.css';
+@import './core.css';
+@import './controls.css';
+@import './composer.css';
+@import './toasts.css';
+@import './wizard.css';
+@import './queue-rail.css';
+@import './empty-scene.css';
+@import './overlays.css';
+@import './layout.css';
+@import './settings.css';
+@import './health.css';

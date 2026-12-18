@@ -76,5 +76,12 @@
   "platform.action": "Action",
   "platform.warnings": "Site adapter alerts",
   "platform.ok": "All site adapters are working normally.",
-  "logs.empty": "No logs yet."
+  "logs.empty": "No logs yet.",
+  "nav.health": "Health",
+  "nav.group.download": "Download",
+  "nav.group.automation": "Automation",
+  "nav.group.tools": "Tools",
+  "nav.group.system": "System",
+  "library.tab.items": "Library",
+  "library.tab.recent": "Recent downloads"
 }

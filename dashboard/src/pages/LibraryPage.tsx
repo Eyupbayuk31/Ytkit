@@ -44,12 +44,16 @@ interface ActivityStats {
 }
 
 interface Props {
+  /** Rendered inside the Library tabs: the parent owns the page title. */
+  embedded?: boolean;
+  /** Duplicates and storage statistics are developer options. */
+  developer?: boolean;
   onRefreshAll: () => void;
   showNotice: (text: string, kind?: ToastKind) => void;
   showError: (prefix: string, err: unknown) => void;
 }
 
-export function LibraryPage({ onRefreshAll, showNotice, showError }: Props) {
+export function LibraryPage({ onRefreshAll, showNotice, showError, embedded = false, developer = true }: Props) {
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [q, setQ] = useState('');
   const [platform, setPlatform] = useState('all');
@@ -178,17 +182,26 @@ export function LibraryPage({ onRefreshAll, showNotice, showError }: Props) {
 
   return (
     <div>
-      <header className="page-header">
-        <div>
-          <h2 className="page-title">Medya Kütüphanesi</h2>
-          <p className="page-sub">
-            İndirilen dosyaların tam metin dizini, favori/etiket yönetimi, yinelenen dosya temizliği ve kullanım istatistikleri.
-          </p>
+      {embedded ? (
+        <div className="toolbar-row">
+          <span className="text-muted text-small">İndirme klasöründeki dosyalar. Yeni dosyalar kendiliğinden eklenir.</span>
+          <button type="button" className="btn btn-sm" disabled={scanning} onClick={() => void handleRescan()}>
+            {scanning ? 'Taranıyor…' : 'Klasörü yeniden tara'}
+          </button>
         </div>
-        <button type="button" className="btn btn-primary" disabled={scanning} onClick={() => void handleRescan()}>
-          {scanning ? 'Taranıyor…' : 'Klasörü yeniden tara'}
-        </button>
-      </header>
+      ) : (
+        <header className="page-header">
+          <div>
+            <h2 className="page-title">Medya Kütüphanesi</h2>
+            <p className="page-sub">
+              İndirilen dosyaların tam metin dizini, favori/etiket yönetimi, yinelenen dosya temizliği ve kullanım istatistikleri.
+            </p>
+          </div>
+          <button type="button" className="btn btn-primary" disabled={scanning} onClick={() => void handleRescan()}>
+            {scanning ? 'Taranıyor…' : 'Klasörü yeniden tara'}
+          </button>
+        </header>
+      )}
 
       <div className="panel form-grid">
         <div className="field">
@@ -324,6 +337,8 @@ export function LibraryPage({ onRefreshAll, showNotice, showError }: Props) {
         )}
       </div>
 
+      {developer ? (
+      <>
       <div className="panel">
         <h3>Yinelenen dosyalar ({duplicates.length} grup)</h3>
         {duplicates.length === 0 ? (
@@ -385,6 +400,8 @@ export function LibraryPage({ onRefreshAll, showNotice, showError }: Props) {
           ) : null}
         </div>
       </div>
+      </>
+      ) : null}
     </div>
   );
 }

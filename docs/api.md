@@ -196,6 +196,12 @@ Ayarları günceller (kısmi alan gönderimi desteklenir, mevcut ayarlarla birle
 ### `PATCH /api/settings`
 Ayarları kısmi olarak birleştirerek günceller (`presets` ve `sponsorblock` alt anahtarları korunur).
 
+### `GET /api/settings/defaults`
+Fabrika varsayılanı `UserSettings` değerlerini ve varsayılandan farklı gelişmiş ayarların adlarını döner (`{"settings": {...}, "advancedChanged": [...]}`). Panel, basit modda hangi gelişmiş ayarların varsayılandan farklı olduğunu göstermek ve "Varsayılanlara dön" için kullanır. `developerMode` (varsayılan `false`) gelişmiş menü ve ayarların görünürlüğünü belirler; kapatmak hiçbir değeri sıfırlamaz.
+
+### `POST /api/settings/reset-advanced`
+Gelişmiş (basit modda gizli) ayarların hepsini varsayılana döndürür. Basit ayarlar (klasör, kalite/hazır ayarlar, SponsorBlock, bildirimler, otomatik başlatma, dil, `developerMode`) ve kullanıcı içeriği (kurallar, özel tarifler, site bazlı düğme tercihleri) korunur. Yanıt: `{"settings": {...}, "reset": [...]}`.
+
 ### `GET /api/settings/export`
 Geçerli `UserSettings` yapılandırmasını indirilebilir JSON olarak dışa aktarır (token ve çerez içermez).
 

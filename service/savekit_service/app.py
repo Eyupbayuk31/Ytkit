@@ -30,8 +30,10 @@ from .clipboard_watch import ClipboardEvent, ClipboardWatcher
 from .config import (
     ServiceConfig,
     UserSettings,
+    advanced_settings_changed,
     format_settings_validation_errors,
     merge_settings_patch,
+    reset_advanced_settings,
 )
 from .converter import (
     BUILTIN_RECIPES,
@@ -1195,6 +1197,9 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={"detail": str(exc), "fields": {"hooks": str(exc)}},
             )
+        return _save_validated_settings(prev, validated)
+
+    def _save_validated_settings(prev: UserSettings, validated: UserSettings) -> dict[str, Any]:
         saved = db.save_settings(validated)
         autostart_msg = None
         if prev.autoStart != saved.autoStart and os.environ.get("SAVEKIT_SKIP_OS_TASKS") != "1":
@@ -1223,6 +1228,22 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         _: str = Depends(require_token),
     ):
         return _apply_settings_update(body, request)
+
+    @app.get("/api/settings/defaults")
+    async def get_settings_defaults(_: str = Depends(require_token)) -> dict[str, Any]:
+        """Factory values, plus which advanced settings differ from them (shown in simple mode)."""
+        return {
+            "settings": UserSettings().model_dump(),
+            "advancedChanged": advanced_settings_changed(db.get_settings()),
+        }
+
+    @app.post("/api/settings/reset-advanced")
+    async def post_settings_reset_advanced(_: str = Depends(require_token)) -> dict[str, Any]:
+        """Set every advanced setting back to its default; simple settings and user content stay."""
+        prev = db.get_settings()
+        result = _save_validated_settings(prev, reset_advanced_settings(prev))
+        result["reset"] = advanced_settings_changed(prev)
+        return result
 
     @app.get("/api/settings/export")
     async def export_settings(_: str = Depends(require_token)) -> Response:
