@@ -2,22 +2,25 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
+import io
 import json
 import logging
 import os
 import sys
 import time
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from . import __version__
+from .app_updater import AppUpdater, is_metered_connection
 from .autostart import get_autostart_status, is_autostart_enabled, reconcile_autostart, set_autostart
 from .clipboard_watch import ClipboardEvent, ClipboardWatcher
 from .config import (
@@ -33,7 +36,7 @@ from .engines.router import EngineRouter
 from .engines.runtime_manager import EngineRuntimeManager
 from .engines.ytdlp_engine import AuthRequiredError
 from .jobs import JobManager, JobStateError
-from .logging_setup import setup_logging
+from .logging_setup import redact_sensitive_text, setup_logging
 from . import onboarding as onboarding_mod
 from .onboarding import OnboardingState
 from .notifications import DownloadNotifier, ensure_icon, register_app_identity
@@ -48,7 +51,14 @@ from .models import (
 from .naming import SAMPLE_METADATA, render_template_path
 from .platform_health import PlatformHealthMonitor
 from .scheduler import QueueScheduler
-from .security import ALLOWED_ORIGIN_RE, PairingManager, PairRequests, require_token, validate_public_url
+from .security import (
+    ALLOWED_ORIGIN_RE,
+    PairRateLimitError,
+    PairingManager,
+    PairRequests,
+    require_token,
+    validate_public_url,
+)
 from .updater import EngineUpdater
 from .url_utils import (
     extract_urls_from_text,
@@ -208,7 +218,14 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     runtime = EngineRuntimeManager(svc_config.engines_dir)
     router = EngineRouter(ffmpeg=ffmpeg, runtime=runtime)
     cookies = EphemeralCookieVault(temp_dir=svc_config.temp_dir)
-    updater = EngineUpdater(config=svc_config, ffmpeg=ffmpeg, ws=ws_manager, runtime=runtime)
+    updater = EngineUpdater(
+        config=svc_config,
+        ffmpeg=ffmpeg,
+        ws=ws_manager,
+        runtime=runtime,
+        get_channel=lambda: db.get_settings().engineChannel,
+    )
+    app_updater = AppUpdater(config=svc_config)
     health_monitor = PlatformHealthMonitor(router=router, db=db, ws=ws_manager)
     # Panel sockets that report their window as focused: completed toasts are skipped while the
     # user is looking at the panel (it shows its own in-app toast), failures/all-mode still show.
@@ -286,11 +303,18 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         await asyncio.sleep(45)
         while True:
             try:
-                if updater.is_python_due(hours=12) or updater.is_ffmpeg_due(days=7):
-                    await asyncio.to_thread(
-                        updater.update_engines,
-                        include_ffmpeg=updater.is_ffmpeg_due(days=7),
-                    )
+                cur_s = db.get_settings()
+                metered = cur_s.skipAutoUpdateOnMetered and await asyncio.to_thread(is_metered_connection)
+                if cur_s.engineUpdates == "auto" and not metered:
+                    if updater.is_python_due(hours=12) or updater.is_ffmpeg_due(days=7):
+                        await asyncio.to_thread(
+                            updater.update_engines,
+                            include_ffmpeg=updater.is_ffmpeg_due(days=7),
+                        )
+                if cur_s.appUpdates != "off" and app_updater.is_check_due(hours=24) and not metered:
+                    app_upd = await asyncio.to_thread(app_updater.check_for_updates)
+                    if app_upd.get("updateAvailable"):
+                        await ws_manager.broadcast({"type": "app_update.available", **app_upd})
                 if not db.get_platform_health():
                     await asyncio.to_thread(health_monitor.run_all)
             except asyncio.CancelledError:
@@ -362,6 +386,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.state.router = router
     app.state.cookies = cookies
     app.state.updater = updater
+    app.state.app_updater = app_updater
     app.state.health_monitor = health_monitor
     app.state.jobs = jobs
     app.state.notifier = notifier
@@ -807,8 +832,15 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         return {"code": code, "expiresAt": expires_at}
 
     @app.post("/api/pair/exchange")
-    async def exchange_pair_code(body: PairExchangeRequest) -> dict[str, Any]:
-        if not pairing.verify_and_consume(body.code):
+    async def exchange_pair_code(body: PairExchangeRequest, request: Request) -> dict[str, Any]:
+        origin = _extension_origin(request)
+        client_host = request.client.host if request.client else "unknown"
+        caller_key = f"{origin}|{client_host}"
+        try:
+            ok = pairing.verify_and_consume(body.code, caller_key=caller_key)
+        except PairRateLimitError as exc:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+        if not ok:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Eşleştirme kodu geçersiz veya süresi dolmuş.",
@@ -1047,6 +1079,113 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     ):
         return _apply_settings_update(body)
 
+    @app.get("/api/settings/export")
+    async def export_settings(_: str = Depends(require_token)) -> Response:
+        dumped = db.get_settings().model_dump()
+        payload = json.dumps(dumped, ensure_ascii=False, indent=2)
+        return Response(
+            content=payload,
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="savekit-settings.json"'},
+        )
+
+    @app.post("/api/settings/import")
+    async def import_settings(
+        body: dict[str, Any] = Body(...),
+        dry_run: bool = Query(default=False, alias="dryRun"),
+        _: str = Depends(require_token),
+    ):
+        prev = db.get_settings()
+        prev_dump = prev.model_dump()
+        # Strip any accidental secret fields
+        sanitized = {k: v for k, v in body.items() if k not in ("token", "cookies", "secret")}
+        merged = merge_settings_patch(prev, sanitized)
+        try:
+            validated = UserSettings.model_validate(merged)
+        except ValidationError as exc:
+            summary, fields = format_settings_validation_errors(exc)
+            return JSONResponse(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                content={"detail": summary, "fields": fields},
+            )
+        new_dump = validated.model_dump()
+        diff: dict[str, dict[str, Any]] = {}
+        for k, new_val in new_dump.items():
+            old_val = prev_dump.get(k)
+            if old_val != new_val:
+                diff[k] = {"from": old_val, "to": new_val}
+        if dry_run:
+            return {"dryRun": True, "changedCount": len(diff), "diff": diff, "settings": new_dump}
+        applied = _apply_settings_update(sanitized)
+        if isinstance(applied, JSONResponse):
+            return applied
+        return {"dryRun": False, "changedCount": len(diff), "diff": diff, **applied}
+
+    @app.get("/api/app-update/status")
+    async def get_app_update_status(_: str = Depends(require_token)) -> dict[str, Any]:
+        return app_updater.get_status()
+
+    @app.post("/api/app-update/check")
+    async def post_app_update_check(_: str = Depends(require_token)) -> dict[str, Any]:
+        return await asyncio.to_thread(app_updater.check_for_updates)
+
+    @app.post("/api/app-update/install")
+    async def post_app_update_install(_: str = Depends(require_token)) -> dict[str, Any]:
+        try:
+            installer_path = await asyncio.to_thread(app_updater.download_and_verify_installer)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        paused_count = jobs.begin_graceful_shutdown()
+        await asyncio.to_thread(db.wal_checkpoint)
+        try:
+            app_updater.launch_silent_installer(installer_path)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        cb: Callable[[], None] | None = app.state.shutdown_callback
+        if cb is not None:
+            asyncio.get_running_loop().call_later(0.25, cb)
+        return {"ok": True, "installerPath": str(installer_path), "pausedJobs": paused_count}
+
+    @app.get("/api/diagnostics.zip")
+    async def get_diagnostics_zip(_: str = Depends(require_token)) -> Response:
+        buf = io.BytesIO()
+        log_path: Path = app.state.log_file
+        raw_lines: list[str] = []
+        if log_path.exists():
+            raw_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-2000:]
+        redacted_logs = "\n".join(redact_sensitive_text(ln) for ln in raw_lines)
+
+        engines_info = detect_engines(svc_config, ffmpeg, runtime)
+        dash = _find_dashboard_dist()
+        ext_dir = onboarding_mod.find_extension_dir()
+        onboard = _find_onboarding_html()
+        py_path = runtime.resolve_python()
+        self_test = {
+            "ok": True,
+            "version": __version__,
+            "frozen": bool(getattr(sys, "frozen", False)),
+            "exe": sys.executable,
+            "dataDir": str(svc_config.data_dir),
+            "runtimePython": str(py_path) if py_path else None,
+            "engines": engines_info,
+            "dashboardDist": str(dash) if dash else None,
+            "extensionDir": str(ext_dir) if ext_dir else None,
+            "onboardingHtml": str(onboard) if onboard else None,
+        }
+
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("logs.txt", redacted_logs)
+            zf.writestr("self_test.json", json.dumps(self_test, ensure_ascii=False, indent=2))
+            zf.writestr("settings.json", json.dumps(db.get_settings().model_dump(), ensure_ascii=False, indent=2))
+            zf.writestr("platform_health.json", json.dumps(db.get_platform_health(), ensure_ascii=False, indent=2))
+            zf.writestr("engines.json", json.dumps(engines_info, ensure_ascii=False, indent=2))
+
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="savekit-diagnostics.zip"'},
+        )
+
     @app.get("/api/clipboard/recent")
     async def get_clipboard_recent(_: str = Depends(require_token)) -> dict[str, Any]:
         settings = db.get_settings()
@@ -1232,8 +1371,11 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 elif msg == "blur":
                     focused_panels.discard(id(websocket))
         except WebSocketDisconnect:
-            ws_manager.disconnect(websocket)
+            pass
+        except Exception as exc:
+            logger.debug("WebSocket closed with error: %s", exc)
         finally:
+            ws_manager.disconnect(websocket)
             focused_panels.discard(id(websocket))
 
     # Serve built React dashboard when available

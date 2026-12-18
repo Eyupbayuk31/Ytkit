@@ -107,8 +107,9 @@ class JobManager:
         self._is_updating = is_updating or (lambda: False)
 
         settings = db.get_settings()
+        self._max_concurrent = max(1, min(8, int(settings.maxConcurrent)))
         self._executor = ThreadPoolExecutor(
-            max_workers=max(1, settings.maxConcurrent),
+            max_workers=8,
             thread_name_prefix="savekit-job",
         )
         self._lock = threading.RLock()
@@ -262,8 +263,9 @@ class JobManager:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def _effective_max_workers(self) -> int:
-        # Respect live updates and test overrides of _executor._max_workers
-        return max(1, int(getattr(self._executor, "_max_workers", 3)))
+        # Counter-based concurrency (F30.4); still respects direct test override of _executor._max_workers
+        exec_limit = int(getattr(self._executor, "_max_workers", 8))
+        return max(1, min(self._max_concurrent, exec_limit))
 
     def _domain_limit(self, domain: str) -> int:
         settings = self.db.get_settings()
@@ -294,7 +296,7 @@ class JobManager:
     def set_max_concurrent(self, max_concurrent: int) -> None:
         val = max(1, min(8, int(max_concurrent)))
         with self._lock:
-            self._executor._max_workers = val
+            self._max_concurrent = val
         self._dispatch()
 
     def apply_settings_update(self, prev_rate_limit: int | None, new_settings: Any) -> None:

@@ -171,6 +171,10 @@ class UserSettings(BaseModel):
     hoverButtonDisabledDomains: list[str] = Field(default_factory=list)
     useArchive: bool = True
     playlistAsChildJobs: bool = True
+    appUpdates: Literal["notify", "auto", "off"] = "notify"
+    engineUpdates: Literal["auto", "notify", "off"] = "auto"
+    engineChannel: Literal["stable", "nightly"] = "stable"
+    skipAutoUpdateOnMetered: bool = True
     profileRateLimitDelaySec: float = Field(default=1.5, ge=0.0, le=30.0)
     resumeInterruptedOnStart: bool = True
     retry: RetrySettings = Field(default_factory=RetrySettings)

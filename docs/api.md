@@ -190,6 +190,24 @@ Ayarları günceller (kısmi alan gönderimi desteklenir, mevcut ayarlarla birle
 ### `PATCH /api/settings`
 Ayarları kısmi olarak birleştirerek günceller (`presets` ve `sponsorblock` alt anahtarları korunur).
 
+### `GET /api/settings/export`
+Geçerli `UserSettings` yapılandırmasını indirilebilir JSON olarak dışa aktarır (token ve çerez içermez).
+
+### `POST /api/settings/import`
+JSON ayar yedeğini doğrular; `?dryRun=true` iken değişiklik farkını (`diff`) döner, `?dryRun=false` iken uygular.
+
+### `GET /api/app-update/status`
+SaveKit uygulamasının mevcut sürümünü, son GitHub Release kontrol sonucunu ve güncelleme durumunu döner.
+
+### `POST /api/app-update/check`
+GitHub Releases üzerinden yeni SaveKit sürümü olup olmadığını hemen kontrol eder.
+
+### `POST /api/app-update/install`
+Kurulum dosyasını `tmp/` altına indirir, zorunlu SHA-256 doğrulamasından geçirir, düzgün kapanış başlatır ve sessiz kurulumu çalıştırır.
+
+### `GET /api/diagnostics.zip`
+Maskelenmiş son 2000 log satırı, `--self-test` çıktısı, ayarlar (token yok), platform sağlığı ve motor sürümlerini içeren ZIP tanılama paketi döner.
+
 ### `GET /api/clipboard/recent`
 Pano izleyici durumunu (`watching`, `action`) ve son algılanan en fazla 50 desteklenen bağlantıyı (`items`) döner.
 
@@ -229,4 +247,4 @@ Sunucu aşağıdaki JSON olaylarını yayınlar:
 - `clipboard.detected` (`{ url, platform, detectedAt, action }`)
 - `pair.requests`, `onboarding.updated`
 - `settings.updated`, `permissions.updated`, `extension.outdated`
-- `update.status`, `health.updated`, `adapter.warning`
+- `update.status`, `app_update.available`, `health.updated`, `adapter.warning`

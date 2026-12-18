@@ -42,7 +42,7 @@ def test_extension_hello_then_pair_is_reflected_and_persisted(client, tmp_path: 
     assert r.status_code == 200
 
     code = c.post("/api/pair/code", headers=_auth(cfg)).json()["code"]
-    assert c.post("/api/pair/exchange", json={"code": code}).json()["token"] == cfg.token
+    assert c.post("/api/pair/exchange", headers={"Origin": EXT_ORIGIN}, json={"code": code}).json()["token"] == cfg.token
 
     status = c.get("/api/onboarding/status", headers=_auth(cfg)).json()
     assert status["extensionVersion"] == "0.1.0"
@@ -65,7 +65,7 @@ def test_extension_hello_rejects_web_page_origin(client):
 def test_failed_pair_does_not_mark_paired(client):
     c, cfg, _ = client
     c.post("/api/pair/code", headers=_auth(cfg))
-    assert c.post("/api/pair/exchange", json={"code": "000000x"}).status_code == 401
+    assert c.post("/api/pair/exchange", headers={"Origin": EXT_ORIGIN}, json={"code": "000000x"}).status_code == 401
     assert c.get("/api/onboarding/status", headers=_auth(cfg)).json()["pairedAt"] is None
 
 

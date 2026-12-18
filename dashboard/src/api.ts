@@ -120,6 +120,11 @@ export interface UserSettings {
   /** Desktop toasts: also failures | completed only | off */
   notifications?: 'all' | 'completed' | 'off';
   useArchive: boolean;
+  playlistAsChildJobs?: boolean;
+  appUpdates?: 'notify' | 'auto' | 'off';
+  engineUpdates?: 'auto' | 'notify' | 'off';
+  engineChannel?: 'stable' | 'nightly';
+  skipAutoUpdateOnMetered?: boolean;
   profileRateLimitDelaySec: number;
   resumeInterruptedOnStart?: boolean;
   retry?: {

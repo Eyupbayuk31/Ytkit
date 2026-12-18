@@ -49,6 +49,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle
 Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillSaveKit"
 Filename: "schtasks.exe"; Parameters: "/Delete /TN SaveKitLocalService /F"; Flags: runhidden; RunOnceId: "DeleteSaveKitTask"
 Filename: "reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v SaveKit /f"; Flags: runhidden; RunOnceId: "DeleteSaveKitRunKey"
+Filename: "reg.exe"; Parameters: "delete HKCU\Software\Classes\AppUserModelId\SaveKit.Downloader /f"; Flags: runhidden; RunOnceId: "DeleteSaveKitAumid"
 
 [UninstallDelete]
 ; Uygulama, motorlar, loglar ve geçici dosyalar temizlenir.

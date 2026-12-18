@@ -46,12 +46,13 @@ def test_pairing_flow_exchanges_code_once(client):
     code = r1.json()["code"]
     assert len(code) == 6
 
-    r2 = c.post("/api/pair/exchange", json={"code": code})
+    ext_headers = {"Origin": "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    r2 = c.post("/api/pair/exchange", headers=ext_headers, json={"code": code})
     assert r2.status_code == 200
     assert r2.json()["token"] == cfg.token
 
     # One-time code cannot be reused
-    r3 = c.post("/api/pair/exchange", json={"code": code})
+    r3 = c.post("/api/pair/exchange", headers=ext_headers, json={"code": code})
     assert r3.status_code == 401
 
 

@@ -141,3 +141,9 @@ Bu dosya geliştirme boyunca yapılan varsayımları ve mimari kararları kayıt
 - **Sağlam iletişim & Port keşfi:** `extension/lib/sync.ts` FastAPI hata yanıtlarındaki `detail` metnini ayıklar, `409 duplicate_active` / `200 alreadyDownloaded` yanıtlarını yapısal ele alır ve bağlantı hatasında 48721–48725 portlarında SaveKit'i keşfeder.
 - **MV3 dayanıklılığı ve kısayollar:** Tespit edilen ağ akışları servis çalışanı uyusa bile kaybolmasın diye `chrome.storage.session` içinde tutulur. Sağ tık menüsü alt öğelere bölündü ve `chrome.notifications` ile geri bildirim verir; klavye kısayolları (`Alt+Shift+S/A/P`) ve aktif iş rozeti eklendi.
 - **Eklenti sürüm uyumu:** `POST /api/extension/hello` kurulu klasördeki `manifest.json` sürümüyle eşleşmezse `reloadSuggested: true` ve WS `extension.outdated` yayınlar; paketlenmemiş eklenti `chrome.runtime.reload()` ile yenilenir.
+
+## ADR-028: Eşleştirme Kaba Kuvvet Koruması, Tam Log Maskeleme ve SHA-256 Uygulama Güncelleyici (F30)
+- **WebSocket temizliği & Eşleştirme sertleştirmesi:** `/ws` her türlü istisnada soketi `finally` bloğunda temizler. `/api/pair/exchange` artık yalnızca eklenti origin'ini kabul eder, 5 yanlış denemede kodu geçersiz kılar ve dakikada 10 deneme üstünü `429` ile keser.
+- **Formatter seviyesinde log maskeleme:** `RedactingFormatter` `exc_info`/traceback dahil tüm formatlanmış çıktıları temizler ve `uvicorn.access`/`uvicorn.error` logger'larına bağlanır.
+- **Eşzamanlılık sayacı:** `JobManager` artık `ThreadPoolExecutor._max_workers` yerine kendi `self._max_concurrent` sayacıyla dağıtım yapar.
+- **Uygulama güncelleyici (`app_updater.py`):** GitHub Releases'tan sürüm kontrolü yapar, indirilen kurulum dosyasının SHA-256 özetini doğrulamadan asla çalıştırmaz; ölçülü bağlantıda otomatik güncellemeler atlanabilir. Ayar yedeği (`/api/settings/export|import`) ve maskelenmiş tanılama paketi (`/api/diagnostics.zip`) eklendi.

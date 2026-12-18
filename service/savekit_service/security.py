@@ -111,27 +111,60 @@ def resolve_safe_output_path(base_dir: Path, relative_parts: list[str]) -> Path:
     return candidate
 
 
-class PairingManager:
-    """Short-lived 6-digit pairing codes for onboarding the browser extension."""
+class PairRateLimitError(Exception):
+    """Raised when too many pairing attempts arrive from the same caller in a short window."""
 
-    def __init__(self, ttl_seconds: int = 180) -> None:
+
+class PairingManager:
+    """Short-lived 6-digit pairing codes with brute-force lockout and rate limiting (F30.2)."""
+
+    def __init__(
+        self,
+        ttl_seconds: int = 180,
+        max_attempts: int = 5,
+        rate_window_sec: float = 60.0,
+        rate_max_calls: int = 10,
+    ) -> None:
         self._ttl = ttl_seconds
+        self._max_attempts = max(1, max_attempts)
+        self._rate_window = rate_window_sec
+        self._rate_max = max(1, rate_max_calls)
         self._code: str | None = None
         self._expires_at: float = 0.0
+        self._failed_attempts: int = 0
+        self._caller_hits: dict[str, list[float]] = {}
 
     def create_code(self) -> tuple[str, float]:
         self._code = f"{secrets.randbelow(1_000_000):06d}"
         self._expires_at = time.time() + self._ttl
+        self._failed_attempts = 0
         return self._code, self._expires_at
 
-    def verify_and_consume(self, code: str) -> bool:
+    def _check_rate_limit(self, caller_key: str) -> None:
+        now = time.time()
+        cutoff = now - self._rate_window
+        hits = [t for t in self._caller_hits.get(caller_key, []) if t >= cutoff]
+        if len(hits) >= self._rate_max:
+            self._caller_hits[caller_key] = hits
+            raise PairRateLimitError("Çok fazla eşleştirme denemesi. Bir dakika sonra tekrar dene.")
+        hits.append(now)
+        self._caller_hits[caller_key] = hits
+
+    def verify_and_consume(self, code: str, *, caller_key: str = "default") -> bool:
+        self._check_rate_limit(caller_key)
         if not self._code or time.time() > self._expires_at:
             self._code = None
             return False
         matched = secrets.compare_digest(self._code, (code or "").strip())
         if matched:
             self._code = None
-        return matched
+            self._failed_attempts = 0
+            return True
+        self._failed_attempts += 1
+        if self._failed_attempts >= self._max_attempts:
+            # Invalidate code after N failed attempts to prevent brute-force
+            self._code = None
+        return False
 
 
 class PairRequests:
