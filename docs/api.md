@@ -129,6 +129,9 @@ Bitmemiş işi iptal eder (aksi durumda `409`).
 ### `POST /api/jobs/{job_id}/stop-recording`
 Aktif canlı yayın kaydını (`status="recording"`) dosyayı bozmadan düzgünce sonlandırıp `completed` durumuna geçirir.
 
+### `GET /api/jobs/{job_id}/speeds`
+İşin 5 saniyelik aralıklarla örneklenmiş gerçek indirme hızı geçmişini (`samples`) döner.
+
 ### `POST /api/jobs/{job_id}/retry`
 Mevcut işin seçenekleriyle yeni bir indirme işi kuyruğa ekler (`202 Accepted`).
 
@@ -307,6 +310,12 @@ Kütüphanenin toplam, platform, tür ve yükleyen bazlı disk kullanımını ve
 
 ### `GET /api/stats/activity`
 Seçilen aralıkta (`?range=7d|30d|1y`) gün bazında gerçek tamamlanan indirme adedi ve bayt toplamını döner.
+
+### `GET /api/stats/sponsorblock`
+Eklentinin bildirdiği toplam atlanan SponsorBlock segment adedi ve süresini döner.
+
+### `POST /api/stats/sponsorblock`
+Atlanan SponsorBlock segment sayısını ve saniye cinsinden süresini kalıcı istatistiğe ekler.
 
 ### `GET /api/convert/recipes`
 Yerleşik beyaz listeli FFmpeg dönüştürme tariflerini ve kullanıcı özel tariflerini döner.

@@ -309,6 +309,11 @@ class TranscribeToolRequest(BaseModel):
     language: str | None = None
 
 
+class SponsorBlockStatRequest(BaseModel):
+    count: int = 1
+    seconds: float = 0.0
+
+
 def create_app(config: ServiceConfig | None = None) -> FastAPI:
     svc_config = config or ServiceConfig()
     log_file = setup_logging(svc_config.logs_dir)
@@ -383,6 +388,9 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     queue_scheduler = QueueScheduler(get_settings=db.get_settings, jobs=jobs)
     subscriptions = SubscriptionManager(db=db, router=router, jobs=jobs, ws=ws_manager)
     started_at = time.monotonic()
+    # F24: 10-minute in-memory normalized-URL cache for public /api/info lookups (max 128 entries)
+    info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+    info_cache_ttl = 600.0
 
     async def _queue_scheduler_loop() -> None:
         while True:
@@ -552,9 +560,22 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
         def _extract() -> dict[str, Any]:
+            cache_key = normalize_url(clean_url) if not body.cookiesRef else None
+            now_mono = time.monotonic()
+            if cache_key and cache_key in info_cache:
+                ts, cached_payload = info_cache[cache_key]
+                if now_mono - ts <= info_cache_ttl:
+                    return {**cached_payload, "cached": True}
+                info_cache.pop(cache_key, None)
             with cookies.checkout_file(body.cookiesRef, consume=False) as cookiefile:
                 info = router.extract_info(clean_url, cookiefile=cookiefile, hint=body.hint)
-                return info.model_dump()
+                dumped = info.model_dump()
+            if cache_key and not dumped.get("requiresAuth"):
+                if len(info_cache) >= 128:
+                    oldest_key = min(info_cache.items(), key=lambda kv: kv[1][0])[0]
+                    info_cache.pop(oldest_key, None)
+                info_cache[cache_key] = (now_mono, dumped)
+            return dumped
 
         try:
             return await asyncio.to_thread(_extract)
@@ -894,6 +915,16 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         if not job:
             raise HTTPException(status_code=404, detail="İş bulunamadı.")
         return {"job": job}
+
+    @app.get("/api/jobs/{job_id}/speeds")
+    async def get_job_speeds(
+        job_id: str,
+        limit: int = Query(default=200, ge=1, le=500),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        if not db.get_job(job_id):
+            raise HTTPException(status_code=404, detail="İş bulunamadı.")
+        return {"jobId": job_id, "samples": db.list_speed_samples(job_id, limit=limit)}
 
     @app.post("/api/jobs/{job_id}/retry", status_code=status.HTTP_202_ACCEPTED)
     async def retry_job(job_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
@@ -1799,6 +1830,17 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
         return await asyncio.to_thread(library.activity_stats, range_key)
+
+    @app.get("/api/stats/sponsorblock")
+    async def get_sponsorblock_stats_route(_: str = Depends(require_token)) -> dict[str, Any]:
+        return db.get_sponsorblock_stats()
+
+    @app.post("/api/stats/sponsorblock")
+    async def post_sponsorblock_stats_route(
+        body: SponsorBlockStatRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        return db.record_sponsorblock_skip(count=body.count, seconds=body.seconds)
 
     # ── F18 & F28: Converter pipeline, hwaccel & media tools ───────────────
 

@@ -8,6 +8,7 @@
     "dev": "wxt",
     "build": "wxt build",
     "build:firefox": "wxt build -b firefox",
+    "zip:firefox": "wxt zip -b firefox",
     "typecheck": "tsc --noEmit",
     "test": "wxt prepare && vitest run"
   },

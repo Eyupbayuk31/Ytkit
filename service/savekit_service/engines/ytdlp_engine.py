@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import shutil
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -477,6 +478,8 @@ class YtDlpEngine:
         items: list[int] | None = None,
         rate_limit_bps: int | None = None,
         profile_delay_sec: float = 0.0,
+        fragment_concurrency: int = 4,
+        external_downloader: str = "none",
     ) -> dict[str, Any]:
         """Build yt-dlp options dictionary (extracted for direct unit testability)."""
         platform = detect_platform(url)
@@ -496,9 +499,13 @@ class YtDlpEngine:
                 "windowsfilenames": True,
                 "format": self._build_format_selector(options, platform),
                 "format_sort": self._format_sort(options),
+                "concurrent_fragment_downloads": max(1, min(16, int(fragment_concurrency))),
                 "postprocessors": [],
             }
         )
+        if external_downloader == "aria2c" and options.mode != "live" and shutil.which("aria2c"):
+            opts["external_downloader"] = "aria2c"
+            opts["external_downloader_args"] = {"aria2c": ["-x", "8", "-s", "8", "-k", "1M"]}
         pp_args: dict[str, list[str]] = {}
 
         effective_limit = options.rateLimitBps or rate_limit_bps

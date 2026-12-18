@@ -187,6 +187,9 @@ class UserSettings(BaseModel):
     historyRetentionDays: int | None = Field(default=None, ge=1, le=3650)
     hooks: HooksSettings = Field(default_factory=HooksSettings)
     hwaccel: Literal["auto", "off"] = "off"
+    fragmentConcurrency: int = Field(default=4, ge=1, le=16)
+    externalDownloader: Literal["none", "aria2c"] = "none"
+    language: Literal["auto", "tr", "en"] = "auto"
     customRecipes: list[dict[str, Any]] = Field(default_factory=list)
     experimentalTranscription: bool = False
     profileRateLimitDelaySec: float = Field(default=1.5, ge=0.0, le=30.0)

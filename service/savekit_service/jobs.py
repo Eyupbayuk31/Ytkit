@@ -544,9 +544,10 @@ class JobManager:
         cancel_ev = entry.cancel_ev
         pause_ev = entry.pause_ev
         last_emit = 0.0
+        last_speed_sample = 0.0
 
         def progress_cb(data: dict[str, Any]) -> None:
-            nonlocal last_emit
+            nonlocal last_emit, last_speed_sample
             now = time.monotonic()
             stage = data.get("stage", "downloading")
             progress = float(data.get("progress", 0.0))
@@ -555,7 +556,9 @@ class JobManager:
             last_emit = now
 
             status_val = "paused" if pause_ev.is_set() else (
-                "processing" if stage == "processing" else "downloading"
+                "recording" if entry.options.mode == "live" else (
+                    "processing" if stage == "processing" else "downloading"
+                )
             )
             update_fields: dict[str, Any] = {
                 "status": status_val,
@@ -565,6 +568,13 @@ class JobManager:
             for k in ("downloadedBytes", "totalBytes", "speedBps", "etaSeconds", "title", "uploader", "engine"):
                 if data.get(k) is not None:
                     update_fields[k] = data[k]
+
+            if data.get("speedBps") and (now - last_speed_sample) >= 5.0:
+                last_speed_sample = now
+                try:
+                    self.db.record_speed_sample(job_id, float(data["speedBps"]))
+                except Exception:
+                    pass
 
             updated = self.db.update_job(job_id, **update_fields)
             if updated:

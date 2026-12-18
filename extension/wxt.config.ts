@@ -5,6 +5,16 @@ export default defineConfig({
     name: 'SaveKit',
     description: 'Yerel medya indirici ve YouTube sponsor atlayıcı',
     version: '0.1.0',
+    ...(manifestVersion === 2
+      ? {
+          browser_specific_settings: {
+            gecko: {
+              id: 'savekit@local.extension',
+              strict_min_version: '109.0',
+            },
+          },
+        }
+      : {}),
     permissions: [
       'storage',
       'cookies',
