@@ -14,7 +14,7 @@ from .db import Database
 from .engines.router import EngineRouter
 from .engines.ytdlp_engine import detect_platform
 from .jobs import JobManager
-from .models import DownloadOptions, DownloadRequest
+from .models import DownloadOptions, DownloadRequest, web_image_url
 from .security import validate_public_url
 from .url_utils import filter_media_items
 from .ws import ConnectionManager
@@ -118,6 +118,7 @@ class SubscriptionManager:
                         options=DownloadOptions(mode="best"),
                         title=item.get("title"),
                         duration=item.get("duration"),
+                        thumbnailUrl=web_image_url(item.get("thumbnail")),
                         source="subscription",
                         subscriptionId=sub_id,
                     )

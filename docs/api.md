@@ -103,7 +103,7 @@ Tüm site çerez izinlerini ve bellekteki geçici çerezleri temizler.
 ### `POST /api/download`
 Yeni bir indirme işini kuyruğa ekler (`202 Accepted`).
 
-Ek alanlar (F13.5 / F15): `source`, `priority` (`-10..10`), `scheduledAt`, `subscriptionId`, `parentId`, `tags`, `filters`, `checkDuplicate`, `force`, `childItems`. `checkDuplicate: true` iken aktif kuyrukta yinelenen bağlantı `409`, arşivdeki bağlantı `200 { alreadyDownloaded: true }` döner.
+Ek alanlar (F13.5 / F15): `source`, `priority` (`-10..10`), `scheduledAt`, `subscriptionId`, `parentId`, `tags`, `filters`, `checkDuplicate`, `force`, `childItems`, `thumbnailUrl`. `thumbnailUrl` iş kartındaki kapaktır; http(s) olmayan ya da 2048 karakterden uzun bir değer sessizce atılır, isteği reddettirmez. `checkDuplicate: true` iken aktif kuyrukta yinelenen bağlantı `409`, arşivdeki bağlantı `200 { alreadyDownloaded: true }` döner.
 
 ### `POST /api/download/batch`
 Birden çok bağlantıyı (veya `text` içinden ayıklanan bağlantıları) SSRF + yinelenen denetiminden geçirerek toplu kuyruğa ekler (`202 Accepted`).
@@ -379,6 +379,7 @@ Sunucu aşağıdaki JSON olaylarını yayınlar:
 
 - `connected`, `pong`
 - `job.created`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`, `job.needs_auth`, `job.children`
+  - `job.progress` alanları: `jobId`, `status`, `stage`, `engine`, `progress`, `downloadedBytes`, `totalBytes`, `speedBps`, `etaSeconds`, `title`, `uploader`, `thumbnailUrl`, `stream`. `stream`, görüntü ve ses ayrı ayrı inip sonra birleştirilirken `"video"` ya da `"audio"` olur; diğer durumlarda `null`dur. `progress` o an inen parçanın yüzdesidir.
 - `queue.state`, `queue.paused`, `queue.reordered`, `domain.cooldown`
 - `clipboard.detected` (`{ url, platform, detectedAt, action }`)
 - `pair.requests`, `onboarding.updated`

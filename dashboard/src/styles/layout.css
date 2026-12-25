@@ -272,12 +272,6 @@ kbd {
   color: var(--err);
 }
 
-.job-hint {
-  margin-top: 6px;
-  color: var(--warn);
-  font-size: var(--text-small);
-}
-
 .failed-block {
   margin-top: var(--space-6);
 }

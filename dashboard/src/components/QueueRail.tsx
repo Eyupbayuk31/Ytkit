@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { ArrowUpRight, FolderOpen, Play } from 'lucide-react';
 import { formatBytes, type HealthResponse, type JobRecord } from '../api';
 import { AnimatedNumber, EASE_OUT } from './motionKit';
+import { JobCover } from './jobs/JobCover';
 
 /*
  * Right column of the queue page on wide screens: live, data-backed context instead of empty space.
@@ -50,7 +51,7 @@ export function QueueRail({
   health: HealthResponse | null;
   onOpenFolder: (jobId: string) => void;
   onOpenFile: (jobId: string) => void;
-  /** Missing in simple mode: the health page is a developer option there. */
+  /** Missing in simple mode: platform status is developer detail; real trouble shows as a notice. */
   onShowPlatforms?: () => void;
   onShowHistory: () => void;
 }) {
@@ -106,33 +107,39 @@ export function QueueRail({
             <span className="rail-figure-unit">indirme</span>
           </span>
         </header>
-        <div className="rail-bars" onMouseLeave={() => setHover(null)} role="img" aria-label={`Son 24 saatte ${total24} indirme`}>
-          {hours.map((h, i) => (
-            <div key={h.t} className="rail-bar-hit" onMouseEnter={() => setHover(i)} data-active={hover === i || undefined}>
-              <motion.span
-                className="rail-bar"
-                data-now={i === 23 || undefined}
-                data-empty={h.n === 0 || undefined}
-                initial={reduce ? false : { scaleY: 0 }}
-                animate={{ scaleY: h.n === 0 ? 0.06 : 0.12 + (h.n / max) * 0.88 }}
-                transition={reduce ? { duration: 0 } : { duration: 0.55, ease: EASE_OUT, delay: 0.25 + i * 0.018 }}
-              />
+        {total24 === 0 ? (
+          <p className="rail-empty">İndirdiklerin burada saat saat görünecek.</p>
+        ) : (
+          <>
+            <div className="rail-bars" onMouseLeave={() => setHover(null)} role="img" aria-label={`Son 24 saatte ${total24} indirme`}>
+              {hours.map((h, i) => (
+                <div key={h.t} className="rail-bar-hit" onMouseEnter={() => setHover(i)} data-active={hover === i || undefined}>
+                  <motion.span
+                    className="rail-bar"
+                    data-now={i === 23 || undefined}
+                    data-empty={h.n === 0 || undefined}
+                    initial={reduce ? false : { scaleY: 0 }}
+                    animate={{ scaleY: h.n === 0 ? 0.06 : 0.12 + (h.n / max) * 0.88 }}
+                    transition={reduce ? { duration: 0 } : { duration: 0.55, ease: EASE_OUT, delay: 0.25 + i * 0.018 }}
+                  />
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        <div className="rail-bars-foot">
-          {shown ? (
-            <span>
-              {new Date(shown.t).getHours().toString().padStart(2, '0')}:00 · {shown.n} indirme
-              {shown.bytes ? ` · ${formatBytes(shown.bytes)}` : ''}
-            </span>
-          ) : (
-            <>
-              <span>24 sa önce</span>
-              <span>şimdi</span>
-            </>
-          )}
-        </div>
+            <div className="rail-bars-foot">
+              {shown ? (
+                <span>
+                  {new Date(shown.t).getHours().toString().padStart(2, '0')}:00 · {shown.n} indirme
+                  {shown.bytes ? ` · ${formatBytes(shown.bytes)}` : ''}
+                </span>
+              ) : (
+                <>
+                  <span>24 sa önce</span>
+                  <span>şimdi</span>
+                </>
+              )}
+            </div>
+          </>
+        )}
       </motion.section>
 
       <motion.section className="rail-card" {...card(1)}>
@@ -157,9 +164,7 @@ export function QueueRail({
               >
                 <div className="rail-recent-row">
                 <button type="button" className="rail-recent-item" onClick={() => onOpenFile(j.id)} title={j.mediaType === 'audio' ? 'Dinle' : j.mediaType === 'image' ? 'Aç' : 'Oynat'}>
-                  <span className="rail-badge" data-platform={j.platform}>
-                    {platformName(j.platform).slice(0, 2)}
-                  </span>
+                  <JobCover job={j} />
                   <span className="rail-recent-text">
                     <span className="rail-recent-title">{j.title || j.url}</span>
                     <span className="rail-recent-meta">
@@ -179,15 +184,13 @@ export function QueueRail({
         )}
       </motion.section>
 
-      {platforms.length > 0 ? (
+      {onShowPlatforms && platforms.length > 0 ? (
         <motion.section className="rail-card" {...card(2)}>
           <header className="rail-head">
             <span className="rail-title">Platform durumu</span>
-            {onShowPlatforms ? (
-              <button type="button" className="rail-link" onClick={onShowPlatforms}>
-                Ayrıntı <ArrowUpRight size={12} strokeWidth={2} />
-              </button>
-            ) : null}
+            <button type="button" className="rail-link" onClick={onShowPlatforms}>
+              Ayrıntı <ArrowUpRight size={12} strokeWidth={2} />
+            </button>
           </header>
           <ul className="rail-health">
             {platforms.map(([key, item]) => (

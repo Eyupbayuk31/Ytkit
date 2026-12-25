@@ -25,7 +25,7 @@ from .engines.ytdlp_engine import (
     detect_platform,
     extract_domain,
 )
-from .models import DownloadOptions, DownloadRequest
+from .models import DownloadOptions, DownloadRequest, web_image_url
 from .naming import render_template_path, resolve_conflict
 from .notifications import DownloadNotifier
 from .rules import RuleEvaluationContext, evaluate_rules
@@ -508,6 +508,8 @@ class JobManager:
             subscription_id=effective_request.subscriptionId,
             parent_id=effective_request.parentId,
             duration=effective_request.duration,
+            thumbnail_url=effective_request.thumbnailUrl,
+            uploader=effective_request.uploader,
             tags=merged_tags,
             status=initial_status,
             stage=initial_stage,
@@ -568,6 +570,9 @@ class JobManager:
             for k in ("downloadedBytes", "totalBytes", "speedBps", "etaSeconds", "title", "uploader", "engine"):
                 if data.get(k) is not None:
                     update_fields[k] = data[k]
+            cover = web_image_url(data.get("thumbnail"))
+            if cover:
+                update_fields["thumbnailUrl"] = cover
 
             if data.get("speedBps") and (now - last_speed_sample) >= 5.0:
                 last_speed_sample = now
@@ -591,6 +596,10 @@ class JobManager:
                         "speedBps": updated["speedBps"],
                         "etaSeconds": updated["etaSeconds"],
                         "title": updated["title"],
+                        # "video" | "audio" while the two halves of one file download separately.
+                        "stream": data.get("stream"),
+                        "thumbnailUrl": updated["thumbnailUrl"],
+                        "uploader": updated["uploader"],
                     }
                 )
 
@@ -612,6 +621,9 @@ class JobManager:
                 stage="paused" if pause_ev.is_set() else ("recording" if entry.options.mode == "live" else "starting"),
                 retryAt=None,
                 errorCategory=None,
+                # A retry countdown is kept in etaSeconds; left there it would read as download time left.
+                etaSeconds=None,
+                speedBps=None,
             )
 
             cookie_ctx = self.cookie_resolver(entry.cookies_ref) if (self.cookie_resolver and entry.cookies_ref) else None
@@ -673,8 +685,6 @@ class JobManager:
                 title=result.get("title"),
                 uploader=result.get("uploader"),
                 mediaId=result.get("id"),
-                duration=result.get("duration"),
-                thumbnailUrl=result.get("thumbnail"),
                 outputPath=result.get("outputPath"),
                 outputFiles=result.get("files", []),
                 watermarkWarning=result.get("watermarkWarning"),
@@ -682,6 +692,9 @@ class JobManager:
                 error=None,
                 errorCategory=None,
                 retryAt=None,
+                # Engines that report neither keep what the job was created with.
+                **({"duration": result["duration"]} if result.get("duration") else {}),
+                **({"thumbnailUrl": cover} if (cover := web_image_url(result.get("thumbnail"))) else {}),
                 **_final_size_fields(result),
             )
             # Record in download_archive for cross-engine duplicate detection (F15.4)
@@ -1212,6 +1225,9 @@ class JobManager:
             url=existing["url"],
             options=opts,
             title=existing.get("title"),
+            uploader=existing.get("uploader"),
+            duration=existing.get("duration"),
+            thumbnailUrl=existing.get("thumbnailUrl"),
             priority=int(existing.get("priority") or 0),
             source=existing.get("source") or "api",
             tags=list(existing.get("tags") or []),
@@ -1541,6 +1557,7 @@ class JobManager:
             priority=request.priority,
             source=request.source,
             subscription_id=request.subscriptionId,
+            thumbnail_url=request.thumbnailUrl,
             tags=request.tags,
             status="downloading",
             stage="playlist_children",
@@ -1561,6 +1578,7 @@ class JobManager:
                 options=options,
                 cookiesRef=request.cookiesRef,
                 title=item.get("title") or f"{parent['title']} #{idx}",
+                thumbnailUrl=web_image_url(item.get("thumbnail")),
                 source=request.source,
                 priority=request.priority,
                 parentId=parent_id,

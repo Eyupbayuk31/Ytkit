@@ -9,6 +9,11 @@ body,
   margin: 0;
 }
 
+html {
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+
 body {
   background: var(--bg);
   color: var(--fg);

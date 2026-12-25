@@ -456,7 +456,9 @@ Her aşama ayrı commit. Her aşama sonunda açık/koyu × 1280/1440/1920 ekran 
 | --- | --- |
 | D1 Temel | Tamam: `design/tokens.css` (stone/ink/seal ölçekleri, anlamsal katman, boşluk, köşe, gölge, hareket), yazı tipleri yerel (`@fontsource-variable`), `styles.css` → `styles/` altında 14 parça, koyu varsayılan tema (`savekit_theme_pref`), App içindeki inline style'lar sınıflara taşındı (kalan: dinamik ilerleme çubuğu; `PasteComposer` D4'te). |
 | D3 Kabuk ve modlar | Tamam: `developerMode` (servis + panel + eklenti popup), `GET /api/settings/defaults`, `POST /api/settings/reset-advanced`, basit 4 / geliştirici 9 öğeli gruplu menü, Geçmiş → Kütüphane "Son indirilenler", Sistem + Platformlar + Loglar → Sağlık, 8 satırlık basit Ayarlar, anında kaydetme + `UnsavedBar` + Ctrl+S, Kuyruk'ta "Başarısız" bölümü ve tek satırlık sorun şeridi, insan dilinde hata cümleleri. Komut paleti ve kısayollar D3'ten D4'e kaydı. |
-| D2, D4–D9 | Sırada. |
+| D4 Kuyruk | Tamam: bağlantı kutusu (otomatik inceleme, toplu yapıştırma, pano önerisi, liste dosyası, sürükle-bırak örtüsü), inceleme kartı (basit: sekme + kalite + İndir; geliştirici: bütün seçenekler), kalite merdiveni, kırpma zaman çizgisi, kapaklı iş kartları (Şu an / Sırada / Bekliyor), görüntü · ses · birleştirme parçalı ilerleme, hız çizgisi, fareyle ve `Alt + ↑ ↓` ile sıralama, iptalde "Geri al", komut paleti (`Ctrl K`), kısayol sayfası (`?`). Sayılar sayfa diline göre yazılır (`3,3 MB`, `%90`). Servis: `thumbnailUrl`, `stream`, `uploader` alanları; hız sınırı artık indirmenin tamamına uygulanır. Gerçek YouTube indirmesiyle, koyu/açık temada, 1280–1920 genişlikte bakıldı. |
+| D4'ten kayanlar | Geçmiş silmede "Geri al" ve ayrıntı sheet'i → D5. Aboneliklerin basit görünümü → D6. |
+| D2, D5–D9 | Sırada. |
 
 ## 11. Verilen kararlar
 

@@ -1,3 +1,5 @@
+import { formatDecimal } from './i18n';
+
 export interface EngineVersion {
   /** Missing on the "jsRuntime" entry, which reports `usable` instead. */
   installed?: boolean;
@@ -66,6 +68,10 @@ export interface JobRecord {
   thumbnailUrl?: string | null;
   fileHash?: string | null;
   tags?: string[];
+  /** Download options the job was created with. */
+  options?: Record<string, unknown>;
+  /** Which half is coming down when picture and sound arrive separately; live events only. */
+  stream?: 'video' | 'audio' | null;
   appliedRule?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -211,7 +217,8 @@ export function getStoredToken(): string {
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(init.headers);
-  if (!headers.has('Content-Type') && init.body) {
+  // The browser sets the multipart boundary itself for uploads.
+  if (!headers.has('Content-Type') && init.body && !(init.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
   if (token) {
@@ -494,8 +501,8 @@ export function connectWebSocket(
 
 export function formatBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return '—';
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes >= 1024 ** 3) return `${formatDecimal(bytes / 1024 ** 3, 2)} GB`;
+  if (bytes >= 1024 ** 2) return `${formatDecimal(bytes / 1024 ** 2, 1)} MB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${bytes} B`;
 }
@@ -509,7 +516,7 @@ export function formatEta(seconds?: number | null): string {
   if (seconds == null || seconds < 0) return '—';
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
-  return m > 0 ? `${m}dk ${s}sn` : `${s}sn`;
+  return m > 0 ? `${m} dk ${s} sn` : `${s} sn`;
 }
 
 export interface DetectedBrowser {

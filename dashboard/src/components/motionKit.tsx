@@ -47,10 +47,10 @@ export function pageProps(reduceMotion: boolean | null) {
 }
 
 /** Number that eases to its new value instead of jumping. Over-damped spring: no overshoot. */
-export function AnimatedNumber({ value, suffix = '' }: { value: number; suffix?: string }) {
+export function AnimatedNumber({ value, format = String }: { value: number; format?: (v: number) => string }) {
   const reduceMotion = useReducedMotion();
   const spring = useSpring(value, { stiffness: 110, damping: 26, mass: 1 });
-  const text = useTransform(spring, (v) => `${Math.round(v)}${suffix}`);
+  const text = useTransform(spring, (v) => format(Math.round(v)));
 
   useEffect(() => {
     if (reduceMotion) spring.jump(value);

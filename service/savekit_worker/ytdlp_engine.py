@@ -130,6 +130,21 @@ def _is_hdr(fmt: dict[str, Any]) -> bool:
     return "vp9.2" in vcodec or "av01.0.09" in vcodec or "av01.0.12" in vcodec
 
 
+def _split_stream(info: dict[str, Any]) -> str | None:
+    """"video" or "audio" when this download is only one half of a file that is merged later.
+
+    None for a format that already carries both, and when yt-dlp does not say what is inside.
+    """
+    vcodec, acodec = info.get("vcodec"), info.get("acodec")
+    if not vcodec or not acodec:
+        return None
+    if vcodec != "none" and acodec == "none":
+        return "video"
+    if vcodec == "none" and acodec != "none":
+        return "audio"
+    return None
+
+
 def _vimeo_player_fallback_url(url: str) -> str | None:
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
@@ -429,7 +444,9 @@ class YtDlpEngine:
 
     def _build_format_selector(self, options: Any, platform: str) -> str:
         if options.formatId:
-            return f"{options.formatId}+bestaudio/best/{options.formatId}"
+            # Sites without a separate sound track (TikTok, Instagram …) must still give the picked
+            # quality, so the format itself comes before "best".
+            return f"{options.formatId}+bestaudio/{options.formatId}/best"
 
         if options.mode == "audio":
             return "bestaudio/best"
@@ -502,6 +519,9 @@ class YtDlpEngine:
         effective_limit = options.rateLimitBps or rate_limit_bps
         if effective_limit and effective_limit > 0:
             opts["ratelimit"] = int(effective_limit)
+            # yt-dlp applies the limit to each parallel fragment on its own, so four of them would
+            # download at four times the limit the user set.
+            opts["concurrent_fragment_downloads"] = 1
 
         if options.useArchive and archive_path is not None:
             archive_path.parent.mkdir(parents=True, exist_ok=True)
@@ -672,6 +692,9 @@ class YtDlpEngine:
                 metadata_capture["title"] = info.get("title")
             if info.get("uploader") or info.get("channel"):
                 metadata_capture["uploader"] = info.get("uploader") or info.get("channel")
+            if info.get("thumbnail"):
+                metadata_capture["thumbnail"] = info.get("thumbnail")
+            stream = _split_stream(info)
 
             if status == "downloading":
                 downloaded = d.get("downloaded_bytes") or 0
@@ -687,18 +710,23 @@ class YtDlpEngine:
                         "etaSeconds": int(d["eta"]) if d.get("eta") is not None else None,
                         "title": metadata_capture.get("title"),
                         "uploader": metadata_capture.get("uploader"),
+                        "thumbnail": metadata_capture.get("thumbnail"),
+                        "stream": stream,
                     }
                 )
             elif status == "finished":
                 fname = d.get("filename")
                 if fname and fname not in final_files:
                     final_files.append(fname)
+                # The picture half is done but the sound half still has to come down: not "processing" yet.
                 progress_cb(
                     {
-                        "stage": "processing",
+                        "stage": "downloading" if stream == "video" else "processing",
                         "progress": 99.0,
                         "title": metadata_capture.get("title"),
                         "uploader": metadata_capture.get("uploader"),
+                        "thumbnail": metadata_capture.get("thumbnail"),
+                        "stream": stream,
                     }
                 )
 
@@ -734,6 +762,8 @@ class YtDlpEngine:
                 if sanitized:
                     metadata_capture.setdefault("title", sanitized.get("title"))
                     metadata_capture.setdefault("uploader", sanitized.get("uploader") or sanitized.get("channel"))
+                    metadata_capture.setdefault("thumbnail", sanitized.get("thumbnail"))
+                    metadata_capture.setdefault("duration", sanitized.get("duration"))
                     # Gather actual final files
                     requested = sanitized.get("requested_downloads") or []
                     for req in requested:
@@ -777,6 +807,8 @@ class YtDlpEngine:
             "platform": platform,
             "title": metadata_capture.get("title") or "İndirilen Medya",
             "uploader": metadata_capture.get("uploader"),
+            "thumbnail": metadata_capture.get("thumbnail"),
+            "duration": metadata_capture.get("duration"),
             "files": existing_files,
             "outputPath": existing_files[-1] if existing_files else str(download_root),
         }

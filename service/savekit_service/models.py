@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def web_image_url(value: Any) -> str | None:
+    """A plain http(s) address usable as a cover image, or None. Never raises."""
+    text = value.strip() if isinstance(value, str) else ""
+    if len(text) > 2048 or not text.lower().startswith(("https://", "http://")):
+        return None
+    return text
 
 
 class ThumbnailInfo(BaseModel):
@@ -172,6 +180,8 @@ class DownloadRequest(BaseModel):
     uploader: str | None = None
     duration: float | None = None
     mediaType: str | None = None
+    # Cover shown on the job card while it downloads; kept only when it is a plain http(s) address.
+    thumbnailUrl: str | None = None
     source: JobSource = "api"
     priority: int = Field(default=0, ge=-10, le=10)
     scheduledAt: str | None = None
@@ -182,6 +192,12 @@ class DownloadRequest(BaseModel):
     force: bool = False
     checkDuplicate: bool = False
     childItems: list[dict[str, Any]] | None = None
+
+    @field_validator("thumbnailUrl")
+    @classmethod
+    def _web_thumbnail_only(cls, value: str | None) -> str | None:
+        # A bad cover address must never block a download: drop it instead of rejecting the request.
+        return web_image_url(value)
 
 
 class BatchDownloadRequest(BaseModel):

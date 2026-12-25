@@ -8,11 +8,14 @@
 @import './core.css';
 @import './controls.css';
 @import './composer.css';
+@import './inspect.css';
 @import './toasts.css';
 @import './wizard.css';
 @import './queue-rail.css';
+@import './jobs.css';
 @import './empty-scene.css';
 @import './overlays.css';
 @import './layout.css';
 @import './settings.css';
 @import './health.css';
+@import './palette.css';

@@ -1,0 +1,396 @@
+/*
+ * Inspection card: strips under the link box, quick buttons, quality ladder, clip timeline.
+ * The link box itself, preview and option rows live in composer.css.
+ */
+
+/* ── Strips: batch, duplicate, error, clipboard ────────────────────────── */
+.composer-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 12px 14px 12px 17px;
+  border-top: 1px solid var(--line);
+}
+
+.composer-strip > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.composer-strip--err > svg {
+  color: var(--err);
+}
+
+.composer-strip-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  overflow-wrap: anywhere;
+}
+
+.composer-strip-text strong {
+  color: var(--text);
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.composer-suggest {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 10px 17px;
+  border: none;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: 500 13px/1.3 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-suggest svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.composer-suggest-url {
+  overflow: hidden;
+  color: var(--text-muted);
+  font: 400 12px/1.3 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .composer-suggest:hover {
+    background: var(--accent-soft);
+  }
+}
+
+.skeleton-line--title { width: 72%; height: 16px; }
+.skeleton-line--mid { width: 44%; }
+.skeleton-line--short { width: 30%; }
+.skeleton-block {
+  height: 72px;
+  margin-top: var(--space-4);
+  border-radius: var(--radius-m);
+}
+
+/* ── Quick buttons (simple mode) ───────────────────────────────────────── */
+.quick {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr 1fr;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.quick[data-count='2'] {
+  grid-template-columns: 1.35fr 1fr;
+}
+
+.quick-btn {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--space-3);
+  row-gap: 2px;
+  min-height: 68px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur-1) ease, background-color var(--dur-1) ease, transform var(--dur-1) var(--ease-out);
+}
+
+.quick-btn > svg {
+  grid-row: 1 / span 2;
+  color: var(--accent);
+}
+
+.quick-label {
+  font: 600 14.5px/1.3 var(--font-sans);
+}
+
+.quick-sub {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-btn--main {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.quick-btn--main > svg,
+.quick-btn--main .quick-sub {
+  color: inherit;
+}
+
+.quick-btn--main .quick-sub {
+  opacity: 0.82;
+}
+
+.quick-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.quick-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quick-btn:hover:not(:disabled) {
+    border-color: var(--accent-line);
+  }
+  .quick-btn--main:hover:not(:disabled) {
+    border-color: var(--accent-hover);
+    background: var(--accent-hover);
+  }
+}
+
+@media (max-width: 720px) {
+  .quick,
+  .quick[data-count='2'] {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Quality ladder ────────────────────────────────────────────────────── */
+.ladder {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(98px, 1fr));
+  gap: 6px;
+}
+
+/* Up to eight steps share one row, so none is left alone on a second line. */
+@media (min-width: 1100px) {
+  .ladder[data-steps] {
+    grid-template-columns: repeat(var(--steps), minmax(0, 1fr));
+  }
+
+  .ladder[data-steps] .rung {
+    padding-inline: 9px;
+  }
+}
+
+.rung {
+  position: relative;
+  display: grid;
+  gap: 3px;
+  padding: 11px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  isolation: isolate;
+}
+
+.rung-active {
+  position: absolute;
+  z-index: -1;
+  inset: -1px;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius-s);
+  background: var(--accent-soft);
+}
+
+.rung-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.rung-name {
+  font: 600 15px/1.2 var(--font-sans);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.rung-tag {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 9.5px/1.3 var(--font-mono);
+}
+
+.rung-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.rung-codec {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.rung-meter {
+  height: 3px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--line);
+}
+
+.rung-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text-faint);
+  transform-origin: left center;
+}
+
+.rung[aria-checked='true'] .rung-meter > span {
+  background: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rung:hover {
+    border-color: var(--accent-line);
+  }
+}
+
+/* ── Clip timeline ─────────────────────────────────────────────────────── */
+.clip {
+  display: grid;
+  gap: var(--space-2);
+  padding: 4px 9px 0;
+}
+
+.clip-track {
+  position: relative;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.clip-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.clip-range {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  border-block: 1.5px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  cursor: grab;
+  touch-action: none;
+}
+
+.clip-range:active {
+  cursor: grabbing;
+}
+
+.clip-handle {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 14px;
+  margin-left: -7px;
+  border-radius: 5px;
+  background: var(--accent);
+  box-shadow: var(--shadow-1);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.clip-handle::after {
+  content: '';
+  position: absolute;
+  inset: 34% 6px;
+  border-radius: 1px;
+  background: var(--on-accent);
+}
+
+.clip-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.clip-scale {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-faint);
+  font: 500 11.5px/1.3 var(--font-mono);
+}
+
+.clip-length {
+  color: var(--accent);
+}
+
+/* ── Small helpers for the option rows ─────────────────────────────────── */
+.chip-scroll {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  max-height: 118px;
+  padding: 1px;
+  overflow: auto;
+}
+
+.chip--chapter,
+.chip-scroll .chip {
+  max-width: 260px;
+}
+
+.chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+
+.switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-right: var(--space-3);
+  font-size: 13px;
+}
+
+.tab-note {
+  margin: 0;
+  font-size: 13px;
+}
+
+.range-input {
+  max-width: 200px;
+}
+
+.link-btn--back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

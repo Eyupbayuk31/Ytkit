@@ -323,6 +323,7 @@ class Database:
         media_id: str | None = None,
         duration: float | None = None,
         thumbnail_url: str | None = None,
+        uploader: str | None = None,
         tags: list[str] | None = None,
         status: str = "queued",
         stage: str = "queued",
@@ -342,8 +343,8 @@ class Database:
                     id, url, platform, title, status, stage, progress,
                     options_json, priority, attempts, scheduled_at, source,
                     subscription_id, parent_id, media_id, duration, thumbnail_url,
-                    tags, queue_order, requires_cookies, applied_rule, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    uploader, tags, queue_order, requires_cookies, applied_rule, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -361,6 +362,7 @@ class Database:
                     media_id,
                     duration,
                     thumbnail_url,
+                    uploader,
                     tags_json,
                     int(queue_order),
                     1 if requires_cookies else 0,
@@ -371,7 +373,7 @@ class Database:
             )
             conn.execute(
                 "INSERT INTO jobs_fts (job_id, title, uploader, tags) VALUES (?, ?, ?, ?)",
-                (job_id, title or "", "", tags_json or ""),
+                (job_id, title or "", uploader or "", tags_json or ""),
             )
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row_to_job(row)

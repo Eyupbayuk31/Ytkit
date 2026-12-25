@@ -156,7 +156,7 @@
 
 .rail-recent-item {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 16px;
+  grid-template-columns: 52px minmax(0, 1fr) 16px;
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -173,19 +173,6 @@
 
 .rail-recent-item:active {
   transform: scale(0.985);
-}
-
-.rail-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font: 700 11px/1 var(--font-sans);
-  letter-spacing: 0.02em;
 }
 
 .rail-recent-text {

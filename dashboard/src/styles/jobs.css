@@ -1,0 +1,299 @@
+/* Queue screen: job cards, their groups, and dragging. */
+
+.job-list {
+  container-type: inline-size;
+  display: grid;
+  gap: var(--space-5);
+}
+
+.job-stack {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.queue-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  color: var(--text-muted);
+  font: 600 12.5px/1.3 var(--font-sans);
+}
+
+.queue-heading-hint {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.queue-speed {
+  color: var(--text-muted);
+  font: 500 13px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.job-drag {
+  position: relative;
+}
+
+.job-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-panel);
+  transition: border-color var(--dur-1) ease;
+}
+
+.job-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Why a card is waiting: a coloured left edge, matched by the sentence under the title. */
+.job-card[data-tone]::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: -1px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--line-strong);
+}
+
+.job-card[data-tone='warn']::before {
+  background: var(--warn);
+}
+
+.job-card[data-tone='err']::before {
+  background: var(--err);
+}
+
+.job-grip {
+  display: inline-flex;
+  flex: none;
+  align-self: stretch;
+  align-items: center;
+  margin: -12px -10px -12px -14px;
+  padding: 0 4px 0 8px;
+  color: var(--text-faint);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.job-grip:active {
+  cursor: grabbing;
+}
+
+/* Cover: the icon sits underneath, so a missing or slow picture never leaves a hole. */
+.job-cover {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 80px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text-faint);
+}
+
+.job-card[data-state='running'] .job-cover {
+  width: 128px;
+  border-radius: var(--radius-s);
+}
+
+.job-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rail-recent-item .job-cover {
+  width: 52px;
+  border-radius: 6px;
+}
+
+.rail-recent-item .job-cover svg {
+  width: 15px;
+  height: 15px;
+}
+
+.job-body {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+}
+
+.job-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.job-name {
+  overflow: hidden;
+  font-weight: 600;
+  font-size: 14.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.job-tech {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.job-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.job-status[data-tone='warn'] { color: var(--warn); }
+.job-status[data-tone='err'] { color: var(--err); }
+.job-status--ok { color: var(--ok); }
+
+.job-stage {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.job-percent {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.job-size {
+  margin-left: auto;
+}
+
+/* ── Progress in parts: picture, sound, merge ──────────────────────────── */
+.job-progress {
+  display: flex;
+  gap: 3px;
+  margin: 6px 0 4px;
+}
+
+.job-part {
+  flex-basis: 0;
+  height: 5px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+}
+
+.job-part .progress-bar {
+  display: block;
+  border-radius: inherit;
+}
+
+.job-part[data-part='audio'] .progress-bar {
+  background: color-mix(in srgb, var(--accent) 72%, var(--text));
+}
+
+.job-part[data-part='finish'] .progress-bar {
+  background: color-mix(in srgb, var(--accent) 45%, var(--text));
+}
+
+/* ── Speed line ────────────────────────────────────────────────────────── */
+.job-speed {
+  flex: none;
+  width: 84px;
+  height: 28px;
+}
+
+.job-speed svg {
+  display: block;
+}
+
+.job-speed-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* ── Buttons ───────────────────────────────────────────────────────────── */
+.job-buttons {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .job-card:hover {
+    border-color: var(--accent-line);
+  }
+
+  .job-buttons .icon-btn[data-danger]:hover {
+    background: var(--err-soft);
+    color: var(--err);
+  }
+
+  .job-buttons .icon-btn[data-quiet] {
+    opacity: 0;
+    transition: opacity var(--dur-1) ease;
+  }
+
+  .job-card:hover .icon-btn[data-quiet],
+  .job-card:focus-within .icon-btn[data-quiet],
+  .job-card:focus-visible .icon-btn[data-quiet] {
+    opacity: 1;
+  }
+}
+
+/* A narrow column (small window, or the rail beside it) keeps the title and one line of figures. */
+@container (max-width: 800px) {
+  .job-size {
+    display: none;
+  }
+}
+
+@container (max-width: 640px) {
+  .job-speed {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .job-card[data-state='running'] .job-cover {
+    width: 88px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-card {
+    transition: none;
+  }
+}

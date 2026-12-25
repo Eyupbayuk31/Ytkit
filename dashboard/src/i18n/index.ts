@@ -36,6 +36,19 @@ export function formatLocaleDate(iso: string | null | undefined, locale: Support
   return new Intl.DateTimeFormat(bcp47, { dateStyle: 'medium', timeStyle: 'short' }).format(d);
 }
 
+/** The language the page is shown in, for number helpers that have no settings at hand. */
+const pageTag = () => (typeof document !== 'undefined' && document.documentElement.lang === 'en' ? 'en-US' : 'tr-TR');
+
+/** 3.32 → "3,3" in Turkish, "3.3" in English. */
+export function formatDecimal(n: number, digits: number): string {
+  return n.toLocaleString(pageTag(), { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false });
+}
+
+/** 90 → "%90" in Turkish, "90%" in English. */
+export function formatPercent(n: number): string {
+  return (Math.round(n) / 100).toLocaleString(pageTag(), { style: 'percent' });
+}
+
 export function formatLocaleNumber(n: number, locale: SupportedLocale = 'tr'): string {
   const bcp47 = locale === 'en' ? 'en-US' : 'tr-TR';
   return new Intl.NumberFormat(bcp47).format(n);

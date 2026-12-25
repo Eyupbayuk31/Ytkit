@@ -2,25 +2,24 @@ import { t, resolveLocale, type TranslationKey } from './i18n';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
-  AlertTriangle,
   ArrowLeftRight,
   CalendarClock,
   Download,
   FolderInput,
   HeartPulse,
+  Keyboard,
   Library,
   ListChecks,
   Moon,
   Pause,
   Play,
-  Rss,
   RotateCcw,
+  Rss,
+  Search,
   Settings,
+  SlidersHorizontal,
   Sun,
-  Trash2,
   Workflow,
-  X,
-  FolderOpen,
 } from 'lucide-react';
 import {
   ApiError,
@@ -36,21 +35,22 @@ import {
   bootstrapTokenFromUrl,
   connectWebSocket,
   formatBytes,
-  formatEta,
-  formatSpeed,
   isHttpUrl,
   saveToken,
   STATUS_LABELS,
 } from './api';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
-import { AnimatedNumber, DoneCheck, EASE_OUT, pageProps, rowVariants } from './components/motionKit';
-import { PasteComposer } from './components/PasteComposer';
+import { CommandPalette, type Command } from './components/CommandPalette';
+import { DropZone, type Dropped } from './components/DropZone';
+import type { JobActions } from './components/jobs/JobCard';
+import { applyOrder, groupQueue } from './components/jobs/jobStage';
+import { AnimatedNumber, EASE_OUT, pageProps } from './components/motionKit';
+import type { Incoming } from './components/PasteComposer';
 import { SetupWizard } from './components/SetupWizard';
 import { PairApproval } from './components/PairApproval';
-import { EmptyQueue } from './components/EmptyQueue';
+import { ShortcutSheet } from './components/ShortcutSheet';
 import { pulseBackdrop, pulseFrom } from './components/backdropBus';
-import { QueueRail, platformName } from './components/QueueRail';
-import { StatsStrip } from './components/StatsStrip';
+import { platformName } from './components/QueueRail';
 import { ToastStack, useToasts, type ToastKind } from './components/Toasts';
 import { Segmented } from './components/ui';
 import { UnsavedBar } from './components/UnsavedBar';
@@ -58,7 +58,10 @@ import { ModeProvider } from './design/mode';
 import { useTheme } from './design/theme';
 import { humanError } from './design/humanError';
 import { engineLabel, engineOk } from './design/engines';
+import { extractLinks } from './design/links';
+import { forgetSpeed, recordSpeed } from './design/speedHistory';
 import { HistoryView, PlayIcon, playLabel } from './pages/HistoryView';
+import { QueuePage, type Cooldown } from './pages/QueuePage';
 import type { HealthTab } from './pages/HealthPage';
 
 const RulesPage = lazy(() => import('./pages/RulesPage').then((m) => ({ default: m.RulesPage })));
@@ -80,8 +83,21 @@ const DEV_PAGES: PageKey[] = ['rules', 'schedule', 'convert', 'import', 'health'
 const ACTIVE_STATUSES = ['queued', 'downloading', 'recording', 'processing', 'paused', 'waiting_retry', 'scheduled', 'needs_auth'];
 /** How long a just-finished job stays in the queue showing its drawn check mark. */
 const DONE_LINGER_MS = 2600;
-/** Failed jobs shown in the queue's "Başarısız" block (the rest stay in Library › Son indirilenler). */
-const FAILED_IN_QUEUE = 5;
+/** Second key after "G". */
+const GO_KEYS: Record<string, PageKey> = { q: 'queue', l: 'library', a: 'subscriptions', s: 'settings' };
+/** Settings groups reachable from the command palette; all but the first need developer options. */
+const SETTINGS_GROUPS = [
+  { title: 'Temel', keywords: 'klasör kalite sponsor bildirim açılış eklenti görünüm tema dil' },
+  { title: 'İndirme', keywords: 'eşzamanlı hız sınırı şablon dosya adı arşiv', dev: true },
+  { title: 'Pano ve tarayıcı eklentisi', keywords: 'pano kod eşleştir düğme site', dev: true },
+  { title: 'SponsorBlock kategorileri', keywords: 'sponsor intro reklam', dev: true },
+  { title: 'Platform hazır ayarları', keywords: 'preset codec biçim youtube tiktok', dev: true },
+  { title: 'Güncellemeler', keywords: 'yt-dlp motor sürüm kanal', dev: true },
+  { title: 'Ayar yedeği', keywords: 'dışa aktar içe aktar yedek', dev: true },
+];
+
+const isField = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
 
 /** JSON with object keys sorted, so two settings objects compare by content, not key order. */
 function stable(value: unknown): string {
@@ -124,14 +140,14 @@ export function App() {
   const [archiveCount, setArchiveCount] = useState<number>(0);
 
   // Paste composer: a URL pasted anywhere on the page, ?inspect=<url> from extension, and "/" focus requests
-  const [pendingUrl, setPendingUrl] = useState<string | null>(() => {
+  const [incoming, setIncoming] = useState<Incoming | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const inspect = params.get('inspect');
     if (inspect && isHttpUrl(inspect)) {
       params.delete('inspect');
       const clean = params.toString();
       window.history.replaceState({}, '', `${window.location.pathname}${clean ? `?${clean}` : ''}`);
-      return inspect.trim();
+      return { text: inspect.trim() };
     }
     return null;
   });
@@ -145,7 +161,10 @@ export function App() {
   const wizardAutoChecked = useRef(false);
 
   const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
-  const [cooldowns, setCooldowns] = useState<Array<{ domain: string; remainingSec: number; consecutiveCount: number }>>([]);
+  const [cooldowns, setCooldowns] = useState<Cooldown[]>([]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
 
   const [savingSettings, setSavingSettings] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -168,31 +187,26 @@ export function App() {
     [toast],
   );
 
-  // "/" focuses the link box; pasting a link anywhere (outside a text field) opens it in the composer.
-  useEffect(() => {
-    const editable = (t: EventTarget | null) =>
-      t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || editable(e.target)) return;
-      e.preventDefault();
-      setPage('queue');
-      setFocusSignal((n) => n + 1);
-    };
-    const onPaste = (e: ClipboardEvent) => {
-      if (editable(e.target)) return;
-      const text = e.clipboardData?.getData('text') ?? '';
-      if (!isHttpUrl(text)) return;
-      e.preventDefault();
-      setPage('queue');
-      setPendingUrl(text.trim());
-    };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('paste', onPaste);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('paste', onPaste);
-    };
+  /** Hand links or a list file to the link box, from wherever they arrived. */
+  const receive = useCallback((next: Incoming) => {
+    setPage('queue');
+    setIncoming(next);
   }, []);
+
+  const clearIncoming = useCallback(() => setIncoming(null), []);
+
+  const handleDrop = useCallback(
+    (d: Dropped) => {
+      if (d.kind === 'text') receive({ text: d.text });
+      else if (d.kind === 'list') receive({ file: d.file });
+      else
+        toast({
+          title: d.kind === 'media' ? 'Medya dosyası buraya bırakılamıyor' : 'Burada bağlantı bulamadım',
+          body: 'Bir bağlantı ya da bağlantı listesi (.txt, .csv, .html) bırak.',
+        });
+    },
+    [receive, toast],
+  );
 
   const refreshAll = useCallback(async () => {
     try {
@@ -209,7 +223,7 @@ export function App() {
       .then((r) => setPairRequests(r.requests))
       .catch(() => {});
 
-    apiRequest<{ cooldowns: Array<{ domain: string; remainingSec: number; consecutiveCount: number }> }>('/api/queue/cooldowns')
+    apiRequest<{ cooldowns: Cooldown[] }>('/api/queue/cooldowns')
       .then((r) => setCooldowns(r.cooldowns || []))
       .catch(() => {});
 
@@ -298,10 +312,13 @@ export function App() {
           setJobs((prev) => [created, ...prev.filter((j) => j.id !== created.id)]);
         } else if (type === 'job.progress') {
           const id = String(ev.jobId || '');
+          recordSpeed(id, ev.speedBps as number | null);
+          // A retry comes with the whole job (when it runs again and why); progress ticks do not.
+          const whole = ev.job as JobRecord | undefined;
           setJobs((prev) =>
             prev.map((j) =>
               j.id === id
-                ? {
+                ? whole ?? {
                     ...j,
                     status: String(ev.status || j.status),
                     stage: String(ev.stage || j.stage),
@@ -312,6 +329,10 @@ export function App() {
                     speedBps: (ev.speedBps as number | null) ?? j.speedBps,
                     etaSeconds: (ev.etaSeconds as number | null) ?? j.etaSeconds,
                     title: (ev.title as string | null) ?? j.title,
+                    thumbnailUrl: (ev.thumbnailUrl as string | null) ?? j.thumbnailUrl,
+                    uploader: (ev.uploader as string | null) ?? j.uploader,
+                    // Merging names no half; remember that this file came in two.
+                    stream: (ev.stream as JobRecord['stream']) ?? (ev.stage === 'processing' ? j.stream : null),
                   }
                 : j,
             ),
@@ -321,6 +342,7 @@ export function App() {
           ev.job
         ) {
           const updated = ev.job as JobRecord;
+          if (type !== 'job.paused' && type !== 'job.resumed') forgetSpeed(updated.id);
           setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
         } else if (type === 'onboarding.updated') {
           void refreshSetup();
@@ -330,20 +352,13 @@ export function App() {
           const detectedUrl = ev.url;
           const action = String(ev.action || 'notify');
           if (action === 'panel') {
-            setPage('queue');
-            setPendingUrl(detectedUrl);
+            receive({ text: detectedUrl });
           } else if (action === 'notify') {
             toast({
               kind: 'info',
               title: 'Pano bağlantısı algılandı',
               body: detectedUrl,
-              action: {
-                label: 'İncele',
-                onClick: () => {
-                  setPage('queue');
-                  setPendingUrl(detectedUrl);
-                },
-              },
+              action: { label: 'İncele', onClick: () => receive({ text: detectedUrl }) },
             });
           }
         } else if (type === 'settings.updated' && ev.settings) {
@@ -374,13 +389,15 @@ export function App() {
       },
       setWsConnected,
     );
-  }, [token, refreshAll, refreshSetup, acceptServerSettings, toast]);
+  }, [token, refreshAll, refreshSetup, acceptServerSettings, toast, receive]);
 
   // Simple mode has no developer pages: never leave the user on one (e.g. after turning the mode off).
   useEffect(() => {
     if (savedSettings && !developer && DEV_PAGES.includes(page)) setPage('queue');
   }, [savedSettings, developer, page]);
 
+  const jobsRef = useRef<JobRecord[]>(jobs);
+  jobsRef.current = jobs;
   const activeJobs = useMemo(() => jobs.filter((j) => ACTIVE_STATUSES.includes(j.status)), [jobs]);
 
   // Jobs that just went from active to completed linger briefly in the queue with a check mark.
@@ -463,10 +480,6 @@ export function App() {
     }
   };
 
-  const toggleJobSelect = (id: string) => {
-    setSelectedJobIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
   const runBulk = async (ids: string[], action: 'pause' | 'resume' | 'cancel' | 'retry' | 'delete' | 'delete_with_files') => {
     if (ids.length === 0) return;
     try {
@@ -481,25 +494,53 @@ export function App() {
     }
   };
 
-  const handleMoveJob = async (id: string, position: 'top' | 'bottom') => {
-    try {
-      await apiRequest(`/api/jobs/${id}/move`, { method: 'POST', body: JSON.stringify({ position }) });
-      void refreshAll();
-    } catch (err) {
+  /** Show the new order at once; tell the service when the move is final. */
+  const reorder = (ids: string[], commit: boolean) => {
+    const next = ids.length > 0 ? applyOrder(jobsRef.current, ids) : jobsRef.current;
+    if (ids.length > 0) {
+      jobsRef.current = next;
+      setJobs(next);
+    }
+    if (!commit) return;
+    const order = groupQueue(next).queued.map((j) => j.id);
+    apiRequest('/api/jobs/reorder', { method: 'POST', body: JSON.stringify({ ids: order }) }).catch((err) => {
       showError('Sıralama güncellenemedi', err);
-    }
+      void refreshAll();
+    });
   };
 
-  const handleStartJobNow = async (id: string) => {
+  const moveJob = (id: string, by: -1 | 1 | 'top') => {
+    const ids = groupQueue(jobsRef.current).queued.map((j) => j.id);
+    const from = ids.indexOf(id);
+    const to = by === 'top' ? 0 : from + by;
+    if (from < 0 || to < 0 || to >= ids.length || to === from) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, id);
+    reorder(ids, true);
+  };
+
+  const cancelJob = async (id: string) => {
+    const job = jobsRef.current.find((j) => j.id === id);
     try {
-      await apiRequest(`/api/jobs/${id}/start-now`, { method: 'POST' });
+      await apiRequest(`/api/jobs/${id}/cancel`, { method: 'POST' });
+      toast({
+        title: 'İptal edildi',
+        body: job?.title || job?.url,
+        duration: 8000,
+        action: { label: 'Geri al', onClick: () => void handleJobAction(id, 'retry') },
+      });
       void refreshAll();
     } catch (err) {
-      showError('İş başlatılamadı', err);
+      showError('İptal edilemedi', err);
     }
   };
 
-  const handleJobAction = async (jobId: string, action: 'pause' | 'resume' | 'cancel' | 'retry') => {
+  const setQueuePaused = (paused: boolean) =>
+    apiRequest(paused ? '/api/queue/pause' : '/api/queue/resume', { method: 'POST' })
+      .then(refreshAll)
+      .catch((err) => showError(paused ? 'Kuyruk duraklatılamadı' : 'Kuyruk sürdürülemedi', err));
+
+  const handleJobAction = async (jobId: string, action: 'pause' | 'resume' | 'retry' | 'start-now' | 'stop-recording') => {
     try {
       await apiRequest(`/api/jobs/${jobId}/${action}`, { method: 'POST' });
       void refreshAll();
@@ -532,6 +573,24 @@ export function App() {
       showError('Kayıt silinemedi.', err);
     }
   };
+
+  // One object that never changes, so a progress tick re-renders only the card it belongs to.
+  const latest = useRef({ handleJobAction, cancelJob, handleOpenFile, handleOpenFolder, moveJob });
+  latest.current = { handleJobAction, cancelJob, handleOpenFile, handleOpenFolder, moveJob };
+  const jobActions = useMemo<JobActions>(
+    () => ({
+      pause: (id) => void latest.current.handleJobAction(id, 'pause'),
+      resume: (id) => void latest.current.handleJobAction(id, 'resume'),
+      cancel: (id) => void latest.current.cancelJob(id),
+      startNow: (id) => void latest.current.handleJobAction(id, 'start-now'),
+      stopRecording: (id) => void latest.current.handleJobAction(id, 'stop-recording'),
+      openFile: (id) => void latest.current.handleOpenFile(id),
+      openFolder: (id) => void latest.current.handleOpenFolder(id),
+      move: (id, by) => latest.current.moveJob(id, by),
+      toggleSelect: (id) => setSelectedJobIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])),
+    }),
+    [],
+  );
 
   /** Save the whole draft (text/number edits). */
   const handleSaveSettings = async () => {
@@ -600,6 +659,67 @@ export function App() {
     };
   }, []);
 
+  // Shortcuts and paste-anywhere. Nothing fires while typing, except Ctrl K.
+  const blocked = !token || wizardOpen;
+  useEffect(() => {
+    if (blocked) return;
+    let goUntil = 0;
+    const onKey = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === 'k') {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (isField(e.target) || paletteOpen || shortcutsOpen) return;
+      if ((e.ctrlKey || e.metaKey) && key === 'a' && developer && page === 'queue') {
+        e.preventDefault();
+        setSelectedJobIds(jobsRef.current.filter((j) => ACTIVE_STATUSES.includes(j.status)).map((j) => j.id));
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        setPage('queue');
+        setFocusSignal((n) => n + 1);
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+      } else if (Date.now() < goUntil && GO_KEYS[key]) {
+        goUntil = 0;
+        e.preventDefault();
+        setPage(GO_KEYS[key]);
+      } else {
+        goUntil = key === 'g' ? Date.now() + 1200 : 0;
+      }
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (isField(e.target)) return;
+      const text = e.clipboardData?.getData('text') ?? '';
+      if (extractLinks(text).length === 0) return;
+      e.preventDefault();
+      receive({ text });
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [blocked, paletteOpen, shortcutsOpen, developer, page, receive]);
+
+  // A settings group picked in the palette: scroll to it once the page is there.
+  useEffect(() => {
+    if (!settingsTarget || page !== 'settings') return;
+    const t = window.setTimeout(() => {
+      const group = [...document.querySelectorAll<HTMLElement>('.settings-section')].find((el) => el.getAttribute('aria-label') === settingsTarget);
+      group?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+      setSettingsTarget(null);
+    }, 320);
+    return () => window.clearTimeout(t);
+  }, [settingsTarget, page, reduceMotion]);
+
   const decidePair = useCallback(
     async (id: string, approve: boolean) => {
       try {
@@ -662,7 +782,6 @@ export function App() {
   };
 
   const enterProps = pageProps(reduceMotion);
-  const rows = rowVariants(reduceMotion);
 
   const renderNavButton = (item: (typeof navItems)[number]) => {
     const Icon = item.icon;
@@ -709,6 +828,55 @@ export function App() {
     );
   };
 
+  const running = activeJobs.some((j) => j.status !== 'paused');
+  const commands: Command[] = [
+    { id: 'paste', group: 'Eylemler', label: 'Bağlantı yapıştır', icon: Download, hint: '/', keywords: 'indir incele link url', run: () => { setPage('queue'); setFocusSignal((n) => n + 1); } },
+    ...(activeJobs.length > 0
+      ? [
+          running
+            ? { id: 'pause', group: 'Eylemler', label: 'Tümünü duraklat', icon: Pause, keywords: 'durdur beklet', run: () => void setQueuePaused(true) }
+            : { id: 'resume', group: 'Eylemler', label: 'Kuyruğa devam et', icon: Play, keywords: 'başlat sürdür', run: () => void setQueuePaused(false) },
+        ]
+      : []),
+    ...(failedJobs.length > 0
+      ? [{ id: 'retry', group: 'Eylemler', label: 'Başarısızları tekrar dene', icon: RotateCcw, hint: String(failedJobs.length), keywords: 'hata yeniden', run: () => void handleRetryFailed() }]
+      : []),
+    {
+      id: 'theme',
+      group: 'Eylemler',
+      label: theme.resolved === 'dark' ? 'Açık temaya geç' : 'Koyu temaya geç',
+      icon: theme.resolved === 'dark' ? Sun : Moon,
+      keywords: 'görünüm renk karanlık aydınlık',
+      run: () => theme.setPref(theme.resolved === 'dark' ? 'light' : 'dark'),
+    },
+    { id: 'shortcuts', group: 'Eylemler', label: 'Klavye kısayolları', icon: Keyboard, hint: '?', keywords: 'tuş yardım', run: () => setShortcutsOpen(true) },
+    ...visibleNav.map((n) => ({ id: `page-${n.key}`, group: 'Sayfalar', label: n.label, icon: n.icon, keywords: 'sayfa git aç', run: () => setPage(n.key) })),
+    ...SETTINGS_GROUPS.filter((g) => developer || !g.dev).map((g) => ({
+      id: `settings-${g.title}`,
+      group: 'Ayarlar',
+      label: `Ayarlar › ${g.title}`,
+      icon: SlidersHorizontal,
+      keywords: g.keywords,
+      searchOnly: true,
+      run: () => {
+        setSettingsTarget(g.title);
+        setPage('settings');
+      },
+    })),
+    ...jobs
+      .filter((j) => j.status === 'completed' && j.fileExists !== false)
+      .map((j) => ({
+        id: j.id,
+        group: 'İndirdiklerin',
+        label: j.title || j.url,
+        icon: Library,
+        hint: playLabel(j.mediaType),
+        keywords: `${platformName(j.platform)} ${j.uploader ?? ''}`,
+        searchOnly: true,
+        run: () => void handleOpenFile(j.id),
+      })),
+  ];
+
   const setupIncomplete = Boolean(setupStatus && !setupStatus.completedAt);
 
   return (
@@ -742,6 +910,15 @@ export function App() {
           </div>
 
           <div className="sidebar-foot">
+            {token ? (
+              <button type="button" className="btn btn-sm palette-launch" onClick={() => setPaletteOpen(true)}>
+                <span className="palette-launch-label">
+                  <Search size={14} strokeWidth={1.75} />
+                  <span>Ara</span>
+                </span>
+                <kbd>Ctrl K</kbd>
+              </button>
+            ) : null}
             {token && setupIncomplete ? (
               <button type="button" className="btn btn-sm setup-launch" onClick={() => setWizardOpen(true)}>
                 <ListChecks size={14} strokeWidth={1.75} />
@@ -800,292 +977,43 @@ export function App() {
             <Suspense fallback={null}>
               <AnimatePresence mode="wait">
                 {page === 'queue' && (
-                  <motion.section key="queue" {...enterProps}>
-                    <header className="page-header">
-                      <div>
-                        <h2 className="page-title">{tr('nav.queue')}</h2>
-                        <p className="page-sub">{tr('queue.help')}</p>
-                      </div>
-                      {activeJobs.length > 0 ? (
-                        <div className="page-actions">
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => apiRequest('/api/queue/pause', { method: 'POST' }).then(refreshAll)}
-                          >
-                            <Pause size={14} /> {tr('queue.pauseAll')}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => apiRequest('/api/queue/resume', { method: 'POST' }).then(refreshAll)}
-                          >
-                            <Play size={14} /> {tr('queue.resume')}
-                          </button>
-                        </div>
-                      ) : null}
-                    </header>
-
-                    {troubled.length > 0 || missingEngines.length > 0 ? (
-                      <div className="notice-strip warn" role="status">
-                        <AlertTriangle size={15} strokeWidth={1.9} aria-hidden="true" />
-                        <span className="notice-strip-text">
-                          {troubled.length > 0
-                            ? `${troubled.join(', ')} indirmeleri şu an sorunlu olabilir. SaveKit kendiliğinden onarmayı deniyor.`
-                            : `Bir indirme motoru eksik (${missingEngines.join(', ')}). Kurulum yardımcısı tek tıkla kurar.`}
-                        </span>
-                        {troubled.length === 0 ? (
-                          <button type="button" className="btn btn-sm" onClick={() => setWizardOpen(true)}>
-                            Kur
-                          </button>
-                        ) : developer ? (
-                          <button type="button" className="btn btn-sm btn-ghost" onClick={() => goHealth('platforms')}>
-                            Ayrıntılar
-                          </button>
-                        ) : null}
-                      </div>
-                    ) : null}
-
-                    <div className="queue-layout">
-                      <div className="queue-main">
-                        <PasteComposer
-                          settings={settings}
-                          toast={toast}
-                          pendingUrl={pendingUrl}
-                          onPendingConsumed={() => setPendingUrl(null)}
-                          focusSignal={focusSignal}
-                          onQueued={(job) => {
-                            pulseFrom('start', '.composer');
-                            if (job) setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
-                            void refreshAll();
-                          }}
-                        />
-
-                        <StatsStrip jobs={jobs} />
-
-                        {cooldowns.length > 0 ? (
-                          <div className="notice-strip" role="status">
-                            <span className="notice-strip-text">
-                              <strong>Kısa mola:</strong> {cooldowns.map((c) => `${c.domain} (${Math.ceil(c.remainingSec)} sn)`).join(' · ')}
-                              {' '}çok istek algıladığı için bekliyor, sonra kendiliğinden devam eder.
-                            </span>
-                          </div>
-                        ) : null}
-
-                        {developer && selectedJobIds.length > 0 ? (
-                          <div className="bulk-bar" role="toolbar" aria-label="Toplu işlem">
-                            <span className="bulk-count">{selectedJobIds.length} seçili</span>
-                            <button type="button" className="btn btn-sm" onClick={() => void runBulk(selectedJobIds, 'pause').then(() => setSelectedJobIds([]))}>
-                              {tr('queue.pause')}
-                            </button>
-                            <button type="button" className="btn btn-sm" onClick={() => void runBulk(selectedJobIds, 'resume').then(() => setSelectedJobIds([]))}>
-                              {tr('queue.continue')}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              onClick={() => void runBulk(selectedJobIds, 'cancel').then(() => setSelectedJobIds([]))}
-                            >
-                              {tr('queue.cancel')}
-                            </button>
-                            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedJobIds([])}>
-                              {tr('queue.clear')}
-                            </button>
-                          </div>
-                        ) : null}
-
-                        <motion.div className="job-list">
-                          <AnimatePresence mode="popLayout">
-                            {queueJobs.length === 0 ? (
-                              <motion.div
-                                key="empty"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1, transition: { duration: 0.3, delay: 0.1 } }}
-                                exit={{ opacity: 0, transition: { duration: 0.12 } }}
-                              >
-                                <EmptyQueue />
-                              </motion.div>
-                            ) : (
-                              queueJobs.map((job, i) => {
-                                const done = job.status === 'completed';
-                                return (
-                                  <motion.article
-                                    key={job.id}
-                                    layout={!reduceMotion}
-                                    custom={i}
-                                    variants={rows}
-                                    initial="hidden"
-                                    animate="show"
-                                    exit="exit"
-                                    className="job-row"
-                                  >
-                                    <div className="job-top">
-                                      <div className="job-main">
-                                        <div className="job-title job-title-row">
-                                          {developer && !done ? (
-                                            <input
-                                              type="checkbox"
-                                              checked={selectedJobIds.includes(job.id)}
-                                              onChange={() => toggleJobSelect(job.id)}
-                                              aria-label={tr('queue.select')}
-                                            />
-                                          ) : null}
-                                          {done ? <DoneCheck /> : null}
-                                          <span className="job-title-text">{job.title || job.url}</span>
-                                        </div>
-                                        <div className="job-meta">
-                                          <span className="pill">{platformName(job.platform)}</span>
-                                          {developer && job.engine ? <span className="pill">{job.engine}</span> : null}
-                                          <span className={`pill ${done ? 'ok' : job.status === 'needs_auth' ? 'warn' : ''}`}>{statusLabel(job.status)}</span>
-                                          {childProgress[job.id] ? (
-                                            <span className="pill">
-                                              {childProgress[job.id].done}/{childProgress[job.id].total} öğe
-                                            </span>
-                                          ) : null}
-                                          {developer && job.parentId ? <span className="pill">{tr('queue.child')}</span> : null}
-                                          <span className="mono-metric">
-                                            <AnimatedNumber value={done ? 100 : job.progress} suffix="%" />
-                                          </span>
-                                          {done ? null : (
-                                            <>
-                                              <span className="mono-metric">{formatSpeed(job.speedBps)}</span>
-                                              <span className="mono-metric">Kalan: {formatEta(job.etaSeconds)}</span>
-                                            </>
-                                          )}
-                                          {job.totalBytes ? (
-                                            <span className="mono-metric">
-                                              {formatBytes(job.downloadedBytes)} / {formatBytes(job.totalBytes)}
-                                            </span>
-                                          ) : null}
-                                        </div>
-                                        {job.status === 'needs_auth' ? <div className="job-hint">{humanError('auth')}</div> : null}
-                                      </div>
-                                      {done ? (
-                                        <div className="btn-row">
-                                          {job.fileExists !== false ? (
-                                            <button type="button" className="btn btn-sm btn-primary" onClick={() => handleOpenFile(job.id)}>
-                                              <PlayIcon mediaType={job.mediaType} /> {playLabel(job.mediaType)}
-                                            </button>
-                                          ) : null}
-                                          <button type="button" className="btn btn-sm" onClick={() => handleOpenFolder(job.id)}>
-                                            <FolderOpen size={13} /> Klasör
-                                          </button>
-                                        </div>
-                                      ) : (
-                                        <div className="btn-row">
-                                          {developer && job.status === 'queued' ? (
-                                            <>
-                                              <button type="button" className="btn btn-sm" onClick={() => void handleMoveJob(job.id, 'top')}>
-                                                En üste al
-                                              </button>
-                                              <button type="button" className="btn btn-sm" onClick={() => void handleMoveJob(job.id, 'bottom')}>
-                                                En alta al
-                                              </button>
-                                            </>
-                                          ) : null}
-                                          {job.status === 'scheduled' || job.status === 'waiting_retry' ? (
-                                            <button type="button" className="btn btn-sm" onClick={() => void handleStartJobNow(job.id)}>
-                                              Şimdi başlat
-                                            </button>
-                                          ) : null}
-                                          {job.status === 'paused' ? (
-                                            <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'resume')}>
-                                              <Play size={13} /> {tr('queue.continue')}
-                                            </button>
-                                          ) : (
-                                            <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'pause')}>
-                                              <Pause size={13} /> {tr('queue.pause')}
-                                            </button>
-                                          )}
-                                          <button type="button" className="btn btn-sm btn-danger" onClick={() => handleJobAction(job.id, 'cancel')}>
-                                            <X size={13} /> {tr('queue.cancel')}
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                    <div className="progress-track">
-                                      <div
-                                        className={`progress-bar${done ? ' is-done' : job.status === 'downloading' ? ' is-live' : ''}`}
-                                        style={{ transform: `scaleX(${done ? 1 : Math.max(0.02, Math.min(1, job.progress / 100))})` }}
-                                      />
-                                    </div>
-                                  </motion.article>
-                                );
-                              })
-                            )}
-                          </AnimatePresence>
-                        </motion.div>
-
-                        {failedJobs.length > 0 ? (
-                          <section className="failed-block" aria-label="Başarısız indirmeler">
-                            <header className="failed-head">
-                              <h3 className="section-heading">
-                                Başarısız <span className="group-count">{failedJobs.length}</span>
-                              </h3>
-                              <button type="button" className="btn btn-sm" onClick={() => void handleRetryFailed()}>
-                                <RotateCcw size={13} /> Hepsini tekrar dene
-                              </button>
-                            </header>
-                            <ul className="failed-list">
-                              {failedJobs.slice(0, FAILED_IN_QUEUE).map((job) => (
-                                <li key={job.id} className="failed-row">
-                                  <div className="failed-text">
-                                    <div className="failed-title">{job.title || job.url}</div>
-                                    <div className="failed-reason">
-                                      <span className="pill">{platformName(job.platform)}</span> {humanError(job.errorCategory)}
-                                    </div>
-                                    {developer && job.error ? (
-                                      <details className="failed-details">
-                                        <summary>Ayrıntılar</summary>
-                                        <code>{job.error}</code>
-                                      </details>
-                                    ) : null}
-                                  </div>
-                                  <div className="btn-row">
-                                    <button type="button" className="btn btn-sm" onClick={() => handleJobAction(job.id, 'retry')}>
-                                      <RotateCcw size={13} /> Tekrar dene
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm btn-icon"
-                                      onClick={() => void handleDeleteJob(job.id)}
-                                      aria-label="Listeden kaldır"
-                                      title="Listeden kaldır"
-                                    >
-                                      <Trash2 size={13} />
-                                    </button>
-                                  </div>
-                                </li>
-                              ))}
-                            </ul>
-                            {failedJobs.length > FAILED_IN_QUEUE ? (
-                              <button
-                                type="button"
-                                className="link-btn"
-                                onClick={() => {
-                                  setLibraryTab('recent');
-                                  setPage('library');
-                                }}
-                              >
-                                +{failedJobs.length - FAILED_IN_QUEUE} başarısız daha
-                              </button>
-                            ) : null}
-                          </section>
-                        ) : null}
-                      </div>
-                      <QueueRail
-                        jobs={jobs}
-                        health={health}
-                        onOpenFolder={(id) => void handleOpenFolder(id)}
-                        onOpenFile={(id) => void handleOpenFile(id)}
-                        onShowPlatforms={developer ? () => goHealth('platforms') : undefined}
-                        onShowHistory={() => {
-                          setLibraryTab('recent');
-                          setPage('library');
-                        }}
-                      />
-                    </div>
-                  </motion.section>
+                  <QueuePage
+                    key="queue"
+                    tr={tr}
+                    settings={savedSettings}
+                    health={health}
+                    jobs={jobs}
+                    queueJobs={queueJobs}
+                    failedJobs={failedJobs}
+                    cooldowns={cooldowns}
+                    childProgress={childProgress}
+                    troubled={troubled}
+                    missingEngines={missingEngines}
+                    actions={jobActions}
+                    onReorder={reorder}
+                    selectedIds={selectedJobIds}
+                    onSelectionChange={setSelectedJobIds}
+                    onBulk={runBulk}
+                    onQueuePaused={(paused) => void setQueuePaused(paused)}
+                    onRetry={(id) => void handleJobAction(id, 'retry')}
+                    onRetryFailed={() => void handleRetryFailed()}
+                    onDelete={(id) => void handleDeleteJob(id)}
+                    onQueued={(job) => {
+                      pulseFrom('start', '.composer');
+                      if (job) setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
+                      void refreshAll();
+                    }}
+                    incoming={incoming}
+                    onIncomingConsumed={clearIncoming}
+                    focusSignal={focusSignal}
+                    toast={toast}
+                    onOpenSetup={() => setWizardOpen(true)}
+                    onShowPlatforms={() => goHealth('platforms')}
+                    onShowHistory={() => {
+                      setLibraryTab('recent');
+                      setPage('library');
+                    }}
+                  />
                 )}
 
                 {page === 'library' && (
@@ -1168,10 +1096,7 @@ export function App() {
                     onChangeSettings={setSettings}
                     onSaveSettings={handleSaveSettings}
                     onRefreshJobs={refreshAll}
-                    onInspectUrl={(u) => {
-                      setPage('queue');
-                      setPendingUrl(u);
-                    }}
+                    onInspectUrl={(u) => receive({ text: u })}
                     onNotice={showNotice}
                     onError={showError}
                   />
@@ -1268,6 +1193,9 @@ export function App() {
           </motion.div>
         ) : null}
       </AnimatePresence>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} onLinks={(text) => receive({ text })} />
+      <ShortcutSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <DropZone enabled={!blocked} onDrop={handleDrop} />
       <ToastStack toasts={toasts} dismiss={dismissToast} />
     </ModeProvider>
   );
