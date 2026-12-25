@@ -52,6 +52,20 @@ def test_updater_backup_and_rollback_on_smoke_failure(f5_client, monkeypatch):
     assert (rollback_called["dir"] / "pinned_engines.txt").exists()
 
 
+def test_backup_pins_are_valid_pip_requirements(f5_client, monkeypatch):
+    _c, _cfg, app = f5_client
+    updater = app.state.updater
+    monkeypatch.setattr(
+        updater,
+        "snapshot_versions",
+        lambda: {"yt-dlp": "2026.12.12", "deno": "2.9.9 (stable, release, x86_64-pc-windows-msvc)", "ffmpeg": "9.1"},
+    )
+
+    lines = (updater.create_backup() / "pinned_engines.txt").read_text(encoding="utf-8").split("\n")
+
+    assert [ln for ln in lines if ln] == ["yt-dlp==2026.12.12", "deno==2.9.9"]
+
+
 def test_extractor_outdated_triggers_auto_update_and_single_retry(f5_client):
     c, cfg, app = f5_client
     calls = {"download": 0, "update": 0}

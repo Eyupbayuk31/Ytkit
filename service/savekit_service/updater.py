@@ -106,8 +106,9 @@ class EngineUpdater:
         backup_dir.mkdir(parents=True, exist_ok=True)
 
         versions = self.snapshot_versions()
+        # deno reports "2.9.9 (stable, release, …)"; pip refuses the whole file unless only the number is kept.
         pinned_lines = [
-            f"{name}=={ver}"
+            f"{name}=={ver.split()[0]}"
             for name, ver in versions.items()
             if name != "ffmpeg" and ver
         ]
