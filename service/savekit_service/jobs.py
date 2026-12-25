@@ -108,6 +108,7 @@ class JobManager:
         self.auto_updater = auto_updater
         self._clock = clock
         self._is_updating = is_updating or (lambda: False)
+        self._held_for_update: set[str] = set()
         self._on_job_completed = on_job_completed
         self._on_job_failed = on_job_failed
 
@@ -221,6 +222,12 @@ class JobManager:
     def is_paused(self) -> bool:
         with self._lock:
             return self._global_paused
+
+    @property
+    def running_count(self) -> int:
+        """Jobs that hold a worker right now (any kind)."""
+        with self._lock:
+            return len(self._running)
 
     def active_summary(self) -> tuple[int, float]:
         """Return (active_downloading_count, total_speed_bps) for tray tooltip."""
@@ -369,11 +376,17 @@ class JobManager:
                 return
             if self._is_updating():
                 for entry in self._pending.values():
-                    if not entry.pause_ev.is_set() and entry.scheduled_at_epoch is None:
+                    if not entry.pause_ev.is_set() and entry.scheduled_at_epoch is None and entry.job_id not in self._held_for_update:
+                        self._held_for_update.add(entry.job_id)
                         self.db.update_job(entry.job_id, stage="waiting_update")
                 next_wake = 2.0
                 self._schedule_wake(next_wake)
                 return
+            for job_id in self._held_for_update:
+                held = self._pending.get(job_id)
+                if held and not held.pause_ev.is_set():
+                    self.db.update_job(job_id, stage="queued")
+            self._held_for_update.clear()
             max_workers = self._effective_max_workers()
             if len(self._running) >= max_workers:
                 return

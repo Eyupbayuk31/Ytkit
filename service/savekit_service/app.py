@@ -365,6 +365,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         on_job_failed=_on_job_failed,
     )
     updater._on_update_finished = jobs._dispatch
+    updater._running_jobs = lambda: jobs.running_count
 
     def _on_clipboard_detected(ev: ClipboardEvent) -> None:
         ws_manager.broadcast_threadsafe({"type": "clipboard.detected", **ev.to_dict()})
@@ -428,11 +429,9 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 cur_s = db.get_settings()
                 metered = cur_s.skipAutoUpdateOnMetered and await asyncio.to_thread(is_metered_connection)
                 if cur_s.engineUpdates == "auto" and not metered:
-                    if updater.is_python_due(hours=12) or updater.is_ffmpeg_due(days=7):
-                        await asyncio.to_thread(
-                            updater.update_engines,
-                            include_ffmpeg=updater.is_ffmpeg_due(days=7),
-                        )
+                    due = updater.is_python_due(hours=12) or updater.is_ffmpeg_due(days=7)
+                    if due and updater.may_retry_now():
+                        updater.start_background_update(include_ffmpeg=updater.is_ffmpeg_due(days=7))
                 if cur_s.appUpdates != "off" and app_updater.is_check_due(hours=24) and not metered:
                     app_upd = await asyncio.to_thread(app_updater.check_for_updates)
                     if app_upd.get("updateAvailable"):
@@ -491,6 +490,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                     await t
                 except asyncio.CancelledError:
                     pass
+        updater.stop()
         jobs.shutdown()
         cookies.clear_all()
         logger.info("SaveKit service shutting down")

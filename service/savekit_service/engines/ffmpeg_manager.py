@@ -94,55 +94,61 @@ class FFmpegManager:
         if existing.exists() and not force:
             return existing
 
-        logger.info("Downloading portable ffmpeg essentials into %s", self.bin_dir)
-        self.bin_dir.mkdir(parents=True, exist_ok=True)
-
         with tempfile.TemporaryDirectory(prefix="savekit_ffmpeg_") as tmp_str:
-            tmp_dir = Path(tmp_str)
-            archive_path = tmp_dir / "ffmpeg.zip"
-            last_err: Exception | None = None
-            for url in FFMPEG_RELEASE_URLS:
-                try:
-                    with httpx.stream("GET", url, follow_redirects=True, timeout=180.0) as resp:
-                        resp.raise_for_status()
-                        with archive_path.open("wb") as fh:
-                            for chunk in resp.iter_bytes(chunk_size=1024 * 256):
-                                fh.write(chunk)
-                    last_err = None
-                    break
-                except Exception as exc:
-                    logger.warning("FFmpeg download failed from %s: %s", url, exc)
-                    last_err = exc
-            if last_err is not None:
-                raise RuntimeError(f"FFmpeg indirilemedi: {last_err}") from last_err
+            return self.install_from(self.fetch(Path(tmp_str)))
 
-            extracted_bins: dict[str, Path] = {}
-            with zipfile.ZipFile(archive_path, "r") as zf:
-                for member in zf.namelist():
-                    lower = member.lower()
-                    if lower.endswith("/bin/ffmpeg.exe") or lower.endswith("/bin/ffprobe.exe"):
-                        name = Path(member).name
-                        target = tmp_dir / name
-                        with zf.open(member) as src, target.open("wb") as dst:
-                            shutil.copyfileobj(src, dst)
-                        extracted_bins[name.lower()] = target
+    def fetch(self, tmp_dir: Path) -> dict[str, Path]:
+        """Download and test ffmpeg/ffprobe in `tmp_dir` without touching the installed copy."""
+        logger.info("Downloading portable ffmpeg essentials for %s", self.bin_dir)
+        archive_path = tmp_dir / "ffmpeg.zip"
+        last_err: Exception | None = None
+        for url in FFMPEG_RELEASE_URLS:
+            try:
+                with httpx.stream("GET", url, follow_redirects=True, timeout=180.0) as resp:
+                    resp.raise_for_status()
+                    with archive_path.open("wb") as fh:
+                        for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                            fh.write(chunk)
+                last_err = None
+                break
+            except Exception as exc:
+                logger.warning("FFmpeg download failed from %s: %s", url, exc)
+                last_err = exc
+        if last_err is not None:
+            raise RuntimeError(f"FFmpeg indirilemedi: {last_err}") from last_err
 
-            if "ffmpeg.exe" not in extracted_bins or "ffprobe.exe" not in extracted_bins:
-                raise RuntimeError("İndirilen FFmpeg arşivinde ffmpeg.exe/ffprobe.exe bulunamadı.")
+        extracted_bins: dict[str, Path] = {}
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for member in zf.namelist():
+                lower = member.lower()
+                if lower.endswith("/bin/ffmpeg.exe") or lower.endswith("/bin/ffprobe.exe"):
+                    name = Path(member).name
+                    target = tmp_dir / name
+                    with zf.open(member) as src, target.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    extracted_bins[name.lower()] = target
 
-            # Smoke test extracted binary before swapping into place
-            probe = subprocess.run(
-                [str(extracted_bins["ffmpeg.exe"]), "-version"],
-                capture_output=True,
-                encoding="utf-8", errors="replace",
-                timeout=15,
-                check=False,
-            )
-            if probe.returncode != 0:
-                raise RuntimeError("İndirilen FFmpeg smoke testi başarısız oldu.")
+        if "ffmpeg.exe" not in extracted_bins or "ffprobe.exe" not in extracted_bins:
+            raise RuntimeError("İndirilen FFmpeg arşivinde ffmpeg.exe/ffprobe.exe bulunamadı.")
 
-            for exe_name, src_path in extracted_bins.items():
-                shutil.copy2(src_path, self.bin_dir / exe_name)
+        # Smoke test extracted binary before swapping into place
+        probe = subprocess.run(
+            [str(extracted_bins["ffmpeg.exe"]), "-version"],
+            capture_output=True,
+            encoding="utf-8", errors="replace",
+            timeout=15,
+            check=False,
+        )
+        if probe.returncode != 0:
+            raise RuntimeError("İndirilen FFmpeg smoke testi başarısız oldu.")
+
+        return extracted_bins
+
+    def install_from(self, bins: dict[str, Path]) -> Path:
+        """Put binaries from `fetch` in place."""
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        for exe_name, src_path in bins.items():
+            shutil.copy2(src_path, self.bin_dir / exe_name)
 
         logger.info("Portable ffmpeg installed: %s", self.get_version())
         return self.bin_dir / "ffmpeg.exe"

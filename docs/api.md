@@ -235,8 +235,12 @@ Daha önce uygulanan toplu yeniden adlandırma/taşıma işlemini geri alır ve 
 ### `GET /api/updates/status`
 Motor sürümleri, son güncelleme durumu ve otomatik başlatma kaydını döner.
 
+`running` denetim, indirme ve kurulumun tamamında `true` olur; kuyruk yalnız kısa kurulum adımında bekler. Otomatik güncelleme başarısız olursa `failures` artar ve sıradaki deneme `nextAttemptAt` anına (1, 3, sonra 12 saat) ertelenir.
+
 ### `POST /api/updates/run`
 Güvenli motor güncellemesini (yedek + smoke test + geri alma) çalıştırır (`{ "includeFfmpeg": false }`).
+
+Yeni paketler önce geçici klasöre iner, sonra kurulur. Elle başlatılan güncelleme `nextAttemptAt` beklemesinden etkilenmez.
 
 ### `POST /api/health/platforms/run`
 Platform sağlık testini manuel tetikler (`{ "platforms": null }`).

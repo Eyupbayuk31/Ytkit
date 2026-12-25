@@ -10,8 +10,12 @@ GUI programs (explorer, the browser) ignore the flag.
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
+import threading
+import time
 
 CREATE_NO_WINDOW = 0x08000000
 _NEW_CONSOLE_FLAGS = 0x00000010 | 0x00000008  # CREATE_NEW_CONSOLE | DETACHED_PROCESS
@@ -88,3 +92,51 @@ def close_worker_job(handle: int) -> None:
     import ctypes
 
     ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def run_tree(
+    cmd: list[str], timeout: float, cancel: threading.Event | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Like subprocess.run(capture_output=True), but a timeout also ends the children.
+
+    Setting `cancel` ends it early with InterruptedError. A venv's python.exe is only a launcher: killing it alone leaves the real process (pip) running.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=os.name != "nt",
+    )
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError(cmd[0]) from None
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(cmd, timeout) from None
+    except BaseException:
+        _kill_tree(proc)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def _kill_tree(proc: subprocess.Popen[str]) -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill.exe", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=8, check=True)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)  # type: ignore[attr-defined]
+    except (OSError, subprocess.SubprocessError):
+        if proc.poll() is None:
+            proc.kill()
+    try:
+        proc.communicate(timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
