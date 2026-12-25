@@ -984,6 +984,55 @@ class Database:
         limit: int = 100,
         include_missing: bool = False,
     ) -> list[dict[str, Any]]:
+        where, params = self._library_where(
+            query=query,
+            platform=platform,
+            media_type=media_type,
+            uploader=uploader,
+            tag=tag,
+            favorite=favorite,
+            min_duration=min_duration,
+            include_missing=include_missing,
+        )
+        sort_map = {"added": "added_at", "title": "title", "size": "size", "duration": "duration"}
+        sort_col = sort_map.get(sort, "added_at")
+        sort_dir = "ASC" if order.lower() == "asc" else "DESC"
+        # The id settles ties, so pages never repeat or skip an item.
+        sql = f"SELECT * FROM library_items {where} ORDER BY {sort_col} {sort_dir}, id LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_library_item(r) for r in rows]
+
+    def count_library_items(self, **filters: Any) -> int:
+        """How many items a list with the same filters has in all."""
+        where, params = self._library_where(**filters)
+        with self._lock, self._connect() as conn:
+            return int(conn.execute(f"SELECT COUNT(*) FROM library_items {where}", params).fetchone()[0])
+
+    def job_thumbnails(self, job_ids: list[str]) -> dict[str, str]:
+        """Cover addresses the sites gave for these jobs."""
+        if not job_ids:
+            return {}
+        marks = ",".join("?" for _ in job_ids)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, thumbnail_url FROM jobs WHERE thumbnail_url IS NOT NULL AND id IN ({marks})", job_ids
+            ).fetchall()
+        return {str(r["id"]): str(r["thumbnail_url"]) for r in rows}
+
+    @staticmethod
+    def _library_where(
+        *,
+        query: str | None = None,
+        platform: str | None = None,
+        media_type: str | None = None,
+        uploader: str | None = None,
+        tag: str | None = None,
+        favorite: bool | None = None,
+        min_duration: float | None = None,
+        include_missing: bool = False,
+    ) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if not include_missing:
@@ -1013,15 +1062,7 @@ class Database:
             clauses.append("duration >= ?")
             params.append(float(min_duration))
 
-        sort_map = {"added": "added_at", "title": "title", "size": "size", "duration": "duration"}
-        sort_col = sort_map.get(sort, "added_at")
-        sort_dir = "ASC" if order.lower() == "asc" else "DESC"
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM library_items {where} ORDER BY {sort_col} {sort_dir} LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return [self._row_to_library_item(r) for r in rows]
+        return (f"WHERE {' AND '.join(clauses)}" if clauses else ""), params
 
     def library_facets(self) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
@@ -1097,7 +1138,7 @@ class Database:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT substr(COALESCE(completed_at, updated_at, created_at), 1, 10) AS day,
+                SELECT date(COALESCE(completed_at, updated_at, created_at), 'localtime') AS day,
                        COUNT(*) AS cnt,
                        SUM(COALESCE(total_bytes, downloaded_bytes, 0)) AS total_bytes
                 FROM jobs

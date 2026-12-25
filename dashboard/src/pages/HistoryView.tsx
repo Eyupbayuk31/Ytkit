@@ -1,269 +1,169 @@
 import { useMemo, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { FolderOpen, Image as ImageIcon, Play, RotateCcw, Trash2 } from 'lucide-react';
+import { FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import { formatBytes, type JobRecord } from '../api';
-import type { TranslationKey } from '../i18n';
-import { DoneCheck, rowVariants } from '../components/motionKit';
+import { groupByDay } from '../design/days';
+import { humanError } from '../design/humanError';
+import type { JobActions } from '../components/jobs/JobCard';
+import { JobCover } from '../components/jobs/JobCover';
 import { platformName } from '../components/QueueRail';
 import { Segmented } from '../components/ui';
-import { DevOnly } from '../design/mode';
 
 type HistoryStatus = 'all' | 'completed' | 'failed';
 
-/** Relative day bucket used to group the list. */
-function dayGroup(iso: string | null | undefined): string {
-  if (!iso) return 'Tarihsiz';
-  const d = new Date(iso);
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((start(new Date()) - start(d)) / 86_400_000);
-  if (days <= 0) return 'Bugün';
-  if (days === 1) return 'Dün';
-  if (days < 7) return 'Bu hafta';
-  const now = new Date();
-  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) return 'Bu ay';
-  return d.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
-}
-
-/** Button wording for opening a finished download with its default app. */
-export function playLabel(mediaType: string | null | undefined): string {
-  if (mediaType === 'audio') return 'Dinle';
-  if (mediaType === 'image') return 'Aç';
-  return 'Oynat';
-}
-
-export function PlayIcon({ mediaType }: { mediaType: string | null | undefined }) {
-  return mediaType === 'image' ? <ImageIcon size={13} /> : <Play size={13} />;
-}
+const endedAt = (j: JobRecord) => j.completedAt || j.updatedAt;
 
 /**
- * "Son indirilenler": the Library tab that replaced the separate History page.
- * Simple mode lists finished downloads; failed ones live in the Queue. Developer mode adds the
- * status filter (incl. failed/cancelled), bulk selection and the engine column.
+ * Developer tab "İndirme geçmişi": every job that ended, also failed and cancelled ones, with bulk
+ * actions. A row opens the job's details. Files themselves live in the library next to it.
  */
 export function HistoryView({
   jobs,
-  developer,
   statusLabel,
-  tr,
-  onOpenFile,
-  onOpenFolder,
+  actions,
   onRetry,
-  onDelete,
-  onBulk,
-  onRetryFailed,
+  onRemove,
 }: {
   jobs: JobRecord[];
-  developer: boolean;
   statusLabel: (status: string) => string;
-  tr: (key: TranslationKey) => string;
-  onOpenFile: (id: string) => void;
-  onOpenFolder: (id: string) => void;
-  onRetry: (id: string) => void;
-  onDelete: (id: string) => void;
-  onBulk: (ids: string[], action: 'retry' | 'delete' | 'delete_with_files') => Promise<void>;
-  onRetryFailed: () => void;
+  actions: JobActions;
+  onRetry: (ids: string[]) => void;
+  onRemove: (ids: string[], withFiles?: boolean) => void;
 }) {
-  const reduce = useReducedMotion();
-  const rows = rowVariants(reduce);
   const [search, setSearch] = useState('');
   const [platform, setPlatform] = useState('all');
-  const [status, setStatus] = useState<HistoryStatus>(developer ? 'all' : 'completed');
-  const [selected, setSelected] = useState<string[]>([]);
-  const effectiveStatus: HistoryStatus = developer ? status : 'completed';
+  const [status, setStatus] = useState<HistoryStatus>('all');
+  const [picked, setPicked] = useState<string[]>([]);
 
-  const finished = useMemo(() => jobs.filter((j) => ['completed', 'failed', 'cancelled'].includes(j.status)), [jobs]);
-  const platforms = useMemo(() => Array.from(new Set(finished.map((j) => j.platform))).sort(), [finished]);
-  const counts = useMemo(
-    () => ({
-      all: finished.length,
-      completed: finished.filter((j) => j.status === 'completed').length,
-      failed: finished.filter((j) => j.status !== 'completed').length,
-    }),
-    [finished],
+  const finished = useMemo(
+    () =>
+      jobs
+        .filter((j) => ['completed', 'failed', 'cancelled'].includes(j.status))
+        .sort((a, b) => new Date(endedAt(b)).getTime() - new Date(endedAt(a)).getTime()),
+    [jobs],
   );
+  const platforms = useMemo(() => [...new Set(finished.map((j) => j.platform))].sort(), [finished]);
+  const failed = useMemo(() => finished.filter((j) => j.status === 'failed'), [finished]);
+  const completed = finished.filter((j) => j.status === 'completed').length;
 
-  const groups = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = finished
-      .filter((j) => (effectiveStatus === 'all' ? true : effectiveStatus === 'completed' ? j.status === 'completed' : j.status !== 'completed'))
-      .filter((j) => (platform === 'all' ? true : j.platform === platform))
-      .filter(
-        (j) =>
-          !q || (j.title || '').toLowerCase().includes(q) || j.url.toLowerCase().includes(q) || (j.uploader || '').toLowerCase().includes(q),
-      )
-      .sort((a, b) => new Date(b.completedAt || b.updatedAt).getTime() - new Date(a.completedAt || a.updatedAt).getTime());
-    const out: Array<{ label: string; jobs: JobRecord[] }> = [];
-    for (const job of list) {
-      const label = dayGroup(job.completedAt || job.updatedAt);
-      const last = out[out.length - 1];
-      if (last && last.label === label) last.jobs.push(job);
-      else out.push({ label, jobs: [job] });
-    }
-    return out;
-  }, [finished, effectiveStatus, platform, search]);
+  const list = useMemo(() => {
+    const q = search.trim().toLocaleLowerCase('tr-TR');
+    return finished
+      .filter((j) => status === 'all' || (j.status === 'completed') === (status === 'completed'))
+      .filter((j) => platform === 'all' || j.platform === platform)
+      .filter((j) => !q || [j.title, j.url, j.uploader].some((s) => s?.toLocaleLowerCase('tr-TR').includes(q)));
+  }, [finished, status, platform, search]);
+  const groups = useMemo(() => groupByDay(list, endedAt), [list]);
 
-  const total = groups.reduce((n, g) => n + g.jobs.length, 0);
-  const toggle = (id: string) => setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  const bulk = async (action: 'retry' | 'delete' | 'delete_with_files') => {
-    await onBulk(selected, action);
-    setSelected([]);
+  // Rows that left the list (removed, filtered away) are no longer selected.
+  const selected = picked.filter((id) => list.some((j) => j.id === id));
+  const toggle = (id: string) => setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const run = (work: (ids: string[]) => void) => {
+    work(selected);
+    setPicked([]);
   };
 
-  let i = 0;
   return (
-    <div className="history-view">
-      <div className="history-toolbar">
-        <DevOnly>
-          <Segmented
-            name="history-status"
-            value={status}
-            onChange={setStatus}
-            options={[
-              { value: 'all', label: 'Tümü', hint: counts.all },
-              { value: 'completed', label: 'Tamamlanan', hint: counts.completed },
-              { value: 'failed', label: 'Başarısız', hint: counts.failed },
-            ]}
-          />
-        </DevOnly>
-        <div className="filters-row">
-          <input
-            className="input input--search"
-            placeholder={tr('history.search')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Son indirilenlerde ara"
-          />
-          {platforms.length > 1 ? (
-            <select className="select select--compact" value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="Platform">
-              <option value="all">{tr('history.all')}</option>
-              {platforms.map((p) => (
-                <option key={p} value={p}>
-                  {platformName(p)}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          <DevOnly>
-            {counts.failed > 0 ? (
-              <button type="button" className="btn btn-sm" onClick={onRetryFailed}>
-                <RotateCcw size={14} /> Başarısızları tekrar dene
-              </button>
-            ) : null}
-          </DevOnly>
-        </div>
+    <div className="history">
+      <div className="lib-bar">
+        <Segmented
+          name="history-status"
+          size="sm"
+          value={status}
+          onChange={setStatus}
+          options={[
+            { value: 'all', label: 'Tümü', hint: finished.length },
+            { value: 'completed', label: 'Tamamlanan', hint: completed },
+            { value: 'failed', label: 'Yarım kalan', hint: finished.length - completed },
+          ]}
+        />
+        <input className="input input--search" placeholder="Başlık, kanal ya da bağlantı" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Geçmişte ara" />
+        {platforms.length > 1 ? (
+          <select className="select select--compact" value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="Platform">
+            <option value="all">Tüm siteler</option>
+            {platforms.map((p) => (
+              <option key={p} value={p}>
+                {platformName(p)}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        {failed.length > 0 ? (
+          <button type="button" className="btn btn-sm" onClick={() => onRetry(failed.map((j) => j.id))}>
+            <RotateCcw size={14} /> Başarısızları tekrar dene
+          </button>
+        ) : null}
       </div>
 
-      {developer && selected.length > 0 ? (
+      {selected.length > 0 ? (
         <div className="bulk-bar" role="toolbar" aria-label="Toplu işlem">
           <span className="bulk-count">{selected.length} seçili</span>
-          <button type="button" className="btn btn-sm" onClick={() => void bulk('retry')}>
-            {tr('action.retry')}
+          <button type="button" className="btn btn-sm" onClick={() => run(onRetry)}>
+            Yeniden indir
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => void bulk('delete')}>
-            {tr('history.delete')}
+          <button type="button" className="btn btn-sm" onClick={() => run((ids) => onRemove(ids))}>
+            Kaydı sil
           </button>
-          <button type="button" className="btn btn-sm btn-danger" onClick={() => void bulk('delete_with_files')}>
-            Dosyayla sil (Çöp)
+          <button type="button" className="btn btn-sm btn-danger" onClick={() => run((ids) => onRemove(ids, true))}>
+            Dosyalarıyla sil
           </button>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelected([])}>
-            {tr('queue.clear')}
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setPicked([])}>
+            Seçimi temizle
           </button>
         </div>
       ) : null}
 
-      {total === 0 ? (
-        <div className="empty-state">
-          {finished.length === 0 ? 'Henüz biten indirme yok. İlk indirmen bittiğinde burada görünür.' : tr('history.empty')}
+      {list.length === 0 ? (
+        <div className="lib-none">
+          <p>{finished.length === 0 ? 'Henüz biten indirme yok.' : 'Eşleşen kayıt yok.'}</p>
         </div>
       ) : (
-        <motion.div className="job-list" key={`${effectiveStatus}-${platform}`}>
-          <AnimatePresence mode="popLayout">
-            {groups.flatMap((group) => [
-              <motion.div
-                key={`g-${group.label}`}
-                layout={!reduce}
-                className="group-heading"
-                custom={i++}
-                variants={rows}
-                initial="hidden"
-                animate="show"
-                exit="exit"
-              >
-                {group.label} <span className="group-count">{group.jobs.length}</span>
-              </motion.div>,
-              ...group.jobs.map((job) => (
-                <motion.article
-                  key={job.id}
-                  layout={!reduce}
-                  custom={i++}
-                  variants={rows}
-                  initial="hidden"
-                  animate="show"
-                  exit="exit"
-                  className="job-row"
-                >
-                  <div className="job-top">
-                    <div className="job-main">
-                      <div className="job-title job-title-row">
-                        {developer ? (
-                          <input
-                            type="checkbox"
-                            checked={selected.includes(job.id)}
-                            onChange={() => toggle(job.id)}
-                            aria-label={tr('history.select')}
-                          />
-                        ) : null}
-                        <span className="job-title-text">{job.title || job.url}</span>
-                      </div>
-                      <div className="job-meta">
-                        <span className="pill">{platformName(job.platform)}</span>
-                        {developer && job.engine ? <span className="pill">Motor: {job.engine}</span> : null}
-                        <span className={`pill ${job.status === 'completed' ? 'ok' : 'err'}`}>
-                          {job.status === 'completed' ? <DoneCheck size={14} /> : null}
-                          {statusLabel(job.status)}
-                        </span>
-                        {job.status === 'completed' && job.fileExists === false ? (
-                          <span className="pill warn">{tr('history.missing')}</span>
-                        ) : null}
-                        {job.watermarkWarning ? <span className="pill warn">{tr('history.mark')}</span> : null}
-                        {job.totalBytes ? <span className="mono-metric">{formatBytes(job.totalBytes)}</span> : null}
-                        <span className="mono-metric">
-                          {new Date(job.completedAt || job.updatedAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                      </div>
-                      {developer && job.error ? <div className="job-error mono-metric">{job.error}</div> : null}
-                    </div>
-                    <div className="btn-row">
-                      {job.status === 'completed' && job.fileExists !== false ? (
-                        <>
-                          <button type="button" className="btn btn-sm btn-primary" onClick={() => onOpenFile(job.id)}>
-                            <PlayIcon mediaType={job.mediaType} /> {playLabel(job.mediaType)}
-                          </button>
-                          <button type="button" className="btn btn-sm" onClick={() => onOpenFolder(job.id)}>
-                            <FolderOpen size={13} /> Klasör
-                          </button>
-                        </>
-                      ) : null}
-                      <button type="button" className="btn btn-sm" onClick={() => onRetry(job.id)}>
-                        <RotateCcw size={13} /> Tekrar indir
+        groups.map((g) => (
+          <section key={g.label} aria-label={g.label}>
+            <h3 className="lib-day">
+              {g.label} <span className="lib-total">{g.items.length}</span>
+            </h3>
+            <ul className="hist-list">
+              {g.items.map((job) => (
+                <li key={job.id} className="hist-row" data-selected={selected.includes(job.id) || undefined}>
+                  <input type="checkbox" checked={selected.includes(job.id)} onChange={() => toggle(job.id)} aria-label={`Seç: ${job.title || job.url}`} />
+                  <button type="button" className="hist-open" onClick={() => actions.details(job.id)}>
+                    <JobCover job={job} />
+                    <span className="hist-text">
+                      <span className="hist-title">{job.title || job.url}</span>
+                      <span className="hist-meta">
+                        {[platformName(job.platform), job.uploader, job.engine, job.totalBytes ? formatBytes(job.totalBytes) : null].filter(Boolean).join(' · ')}
+                        {job.status === 'failed' ? <span className="hist-why">{humanError(job.errorCategory)}</span> : null}
+                      </span>
+                    </span>
+                    <State job={job} label={statusLabel(job.status)} />
+                    <span className="hist-time">{new Date(endedAt(job)).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}</span>
+                  </button>
+                  <span className="hist-actions">
+                    {job.status === 'completed' && job.fileExists !== false ? (
+                      <button type="button" className="icon-btn" aria-label="Klasörde göster" title="Klasörde göster" onClick={() => actions.openFolder(job.id)}>
+                        <FolderOpen size={15} strokeWidth={1.8} />
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-icon"
-                        onClick={() => onDelete(job.id)}
-                        aria-label={tr('history.delete')}
-                        title={tr('history.delete')}
-                      >
-                        <Trash2 size={13} />
+                    ) : (
+                      <button type="button" className="icon-btn" aria-label="Tekrar dene" title="Tekrar dene" onClick={() => onRetry([job.id])}>
+                        <RotateCcw size={15} strokeWidth={1.8} />
                       </button>
-                    </div>
-                  </div>
-                </motion.article>
-              )),
-            ])}
-          </AnimatePresence>
-        </motion.div>
+                    )}
+                    <button type="button" className="icon-btn" data-danger aria-label="Kaydı sil" title="Kaydı sil" onClick={() => onRemove([job.id])}>
+                      <Trash2 size={15} strokeWidth={1.8} />
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))
       )}
     </div>
   );
+}
+
+function State({ job, label }: { job: JobRecord; label: string }) {
+  if (job.status === 'completed' && job.fileExists === false) return <span className="pill warn">Dosya yok</span>;
+  if (job.watermarkWarning) return <span className="pill warn">Filigranlı</span>;
+  return <span className={`pill ${job.status === 'completed' ? 'ok' : job.status === 'failed' ? 'err' : ''}`}>{label}</span>;
 }

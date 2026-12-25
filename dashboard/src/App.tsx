@@ -52,7 +52,8 @@ import { ShortcutSheet } from './components/ShortcutSheet';
 import { pulseBackdrop, pulseFrom } from './components/backdropBus';
 import { platformName } from './components/QueueRail';
 import { ToastStack, useToasts, type ToastKind } from './components/Toasts';
-import { Segmented } from './components/ui';
+import { JobSheet } from './components/jobs/JobSheet';
+import { playLabel } from './components/playLabel';
 import { UnsavedBar } from './components/UnsavedBar';
 import { ModeProvider } from './design/mode';
 import { useTheme } from './design/theme';
@@ -60,9 +61,10 @@ import { humanError } from './design/humanError';
 import { engineLabel, engineOk } from './design/engines';
 import { extractLinks } from './design/links';
 import { forgetSpeed, recordSpeed } from './design/speedHistory';
-import { HistoryView, PlayIcon, playLabel } from './pages/HistoryView';
+import { useUndoableRemoval } from './design/undo';
 import { QueuePage, type Cooldown } from './pages/QueuePage';
 import type { HealthTab } from './pages/HealthPage';
+import type { LibraryTab } from './pages/LibraryPage';
 
 const RulesPage = lazy(() => import('./pages/RulesPage').then((m) => ({ default: m.RulesPage })));
 const SchedulePage = lazy(() => import('./pages/SchedulePage').then((m) => ({ default: m.SchedulePage })));
@@ -74,7 +76,6 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ de
 const HealthPage = lazy(() => import('./pages/HealthPage').then((m) => ({ default: m.HealthPage })));
 
 type PageKey = 'queue' | 'library' | 'subscriptions' | 'settings' | 'rules' | 'schedule' | 'convert' | 'import' | 'health';
-type LibraryTab = 'recent' | 'items';
 type NavGroup = 'download' | 'automation' | 'tools' | 'system';
 
 /** Pages that exist only with developer options on; simple mode falls back to the queue. */
@@ -122,14 +123,17 @@ export function App() {
   const [token, setToken] = useState<string>(() => bootstrapTokenFromUrl());
   const [tokenInput, setTokenInput] = useState('');
   const [page, setPage] = useState<PageKey>('queue');
-  const [libraryTab, setLibraryTab] = useState<LibraryTab>('recent');
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>('items');
   const [healthTab, setHealthTab] = useState<HealthTab>('status');
   const [wsConnected, setWsConnected] = useState(false);
   // The local service stopped (tray "Çıkış", crash): the panel window may still be open.
   const [serviceDown, setServiceDown] = useState(false);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const [allJobs, setJobs] = useState<JobRecord[]>([]);
+  // Counts finished files the service has added to the library.
+  const [libraryRevision, setLibraryRevision] = useState(0);
+  const [detailsId, setDetailsId] = useState<string | null>(null);
   // `settings` is the editable draft; `savedSettings` is what the service has. Text and number
   // fields edit the draft (Unsaved bar / Ctrl+S); switches and choices save at once (saveNow).
   const [settings, setSettings] = useState<UserSettings | null>(null);
@@ -186,6 +190,9 @@ export function App() {
     (title: string, err: unknown) => toast({ kind: 'err', title, body: err instanceof Error ? err.message : undefined }),
     [toast],
   );
+  const { hidden, remove } = useUndoableRemoval(toast, showError);
+  // A job being removed is gone from every list at once; "Geri al" brings it back.
+  const jobs = useMemo(() => allJobs.filter((j) => !hidden.has(`job:${j.id}`)), [allJobs, hidden]);
 
   /** Hand links or a list file to the link box, from wherever they arrived. */
   const receive = useCallback((next: Incoming) => {
@@ -344,6 +351,8 @@ export function App() {
           const updated = ev.job as JobRecord;
           if (type !== 'job.paused' && type !== 'job.resumed') forgetSpeed(updated.id);
           setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+        } else if (type === 'library.changed') {
+          setLibraryRevision((n) => n + 1);
         } else if (type === 'onboarding.updated') {
           void refreshSetup();
         } else if (type === 'pair.requests') {
@@ -396,8 +405,8 @@ export function App() {
     if (savedSettings && !developer && DEV_PAGES.includes(page)) setPage('queue');
   }, [savedSettings, developer, page]);
 
-  const jobsRef = useRef<JobRecord[]>(jobs);
-  jobsRef.current = jobs;
+  const jobsRef = useRef<JobRecord[]>(allJobs);
+  jobsRef.current = allJobs;
   const activeJobs = useMemo(() => jobs.filter((j) => ACTIVE_STATUSES.includes(j.status)), [jobs]);
 
   // Jobs that just went from active to completed linger briefly in the queue with a check mark.
@@ -480,7 +489,7 @@ export function App() {
     }
   };
 
-  const runBulk = async (ids: string[], action: 'pause' | 'resume' | 'cancel' | 'retry' | 'delete' | 'delete_with_files') => {
+  const runBulk = async (ids: string[], action: 'pause' | 'resume' | 'cancel' | 'retry') => {
     if (ids.length === 0) return;
     try {
       const res = await apiRequest<{ succeeded: number; failed: number }>('/api/jobs/bulk', {
@@ -565,13 +574,32 @@ export function App() {
     }
   };
 
-  const handleDeleteJob = async (jobId: string) => {
-    try {
-      await apiRequest(`/api/jobs/${jobId}`, { method: 'DELETE' });
-      setJobs((prev) => prev.filter((j) => j.id !== jobId));
-    } catch (err) {
-      showError('Kayıt silinemedi.', err);
-    }
+  const refreshJobs = useCallback(() => void refreshAll(), [refreshAll]);
+  const libraryChanged = useCallback(() => setLibraryRevision((n) => n + 1), []);
+  const goQueue = useCallback(() => {
+    setPage('queue');
+    setFocusSignal((n) => n + 1);
+  }, []);
+
+  /** Take jobs out of the list, with their files or without; the toast can bring them back. */
+  const removeJobs = (ids: string[], withFiles = false) => {
+    if (ids.length === 0) return;
+    const first = jobsRef.current.find((j) => j.id === ids[0]);
+    remove({
+      keys: ids.map((id) => `job:${id}`),
+      title: withFiles ? 'Geri Dönüşüm Kutusu’na taşınıyor' : ids.length > 1 ? `${ids.length} kayıt kaldırıldı` : 'Listeden kaldırıldı',
+      body: ids.length > 1 ? (withFiles ? `${ids.length} indirme, dosyalarıyla birlikte` : undefined) : first?.title || first?.url,
+      commit: async (init) => {
+        const res = await apiRequest<{ failed: number }>('/api/jobs/bulk', {
+          ...init,
+          method: 'POST',
+          body: JSON.stringify({ ids, action: withFiles ? 'delete_with_files' : 'delete' }),
+        });
+        await refreshAll();
+        if (withFiles) setLibraryRevision((n) => n + 1);
+        if (res.failed > 0) throw new Error(`${res.failed} kayıt silinemedi.`);
+      },
+    });
   };
 
   // One object that never changes, so a progress tick re-renders only the card it belongs to.
@@ -588,6 +616,7 @@ export function App() {
       openFolder: (id) => void latest.current.handleOpenFolder(id),
       move: (id, by) => latest.current.moveJob(id, by),
       toggleSelect: (id) => setSelectedJobIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])),
+      details: setDetailsId,
     }),
     [],
   );
@@ -944,7 +973,7 @@ export function App() {
           </div>
         </aside>
 
-        <main className={`main${page === 'queue' && token ? ' main--wide' : ''}`}>
+        <main className={`main${(page === 'queue' || page === 'library') && token ? ' main--wide' : ''}`}>
           {!token ? (
             <motion.section className="panel login-card" {...enterProps}>
               <h2 className="page-title">Yerel servis bağlantısı</h2>
@@ -997,7 +1026,7 @@ export function App() {
                     onQueuePaused={(paused) => void setQueuePaused(paused)}
                     onRetry={(id) => void handleJobAction(id, 'retry')}
                     onRetryFailed={() => void handleRetryFailed()}
-                    onDelete={(id) => void handleDeleteJob(id)}
+                    onDelete={(id) => removeJobs([id])}
                     onQueued={(job) => {
                       pulseFrom('start', '.composer');
                       if (job) setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
@@ -1010,7 +1039,7 @@ export function App() {
                     onOpenSetup={() => setWizardOpen(true)}
                     onShowPlatforms={() => goHealth('platforms')}
                     onShowHistory={() => {
-                      setLibraryTab('recent');
+                      setLibraryTab('items');
                       setPage('library');
                     }}
                   />
@@ -1018,39 +1047,25 @@ export function App() {
 
                 {page === 'library' && (
                   <motion.section key="library" {...enterProps}>
-                    <header className="page-header">
-                      <div>
-                        <h2 className="page-title">{tr('nav.library')}</h2>
-                        <p className="page-sub">İndirdiklerin burada. Oynat, klasörünü aç ya da yeniden indir.</p>
-                      </div>
-                    </header>
-                    <div className="page-tabs">
-                      <Segmented
-                        name="library-tab"
-                        value={libraryTab}
-                        onChange={setLibraryTab}
-                        options={[
-                          { value: 'recent', label: tr('library.tab.recent') },
-                          { value: 'items', label: tr('library.tab.items') },
-                        ]}
-                      />
-                    </div>
-                    {libraryTab === 'recent' ? (
-                      <HistoryView
-                        jobs={jobs}
-                        developer={developer}
-                        statusLabel={statusLabel}
-                        tr={tr}
-                        onOpenFile={(id) => void handleOpenFile(id)}
-                        onOpenFolder={(id) => void handleOpenFolder(id)}
-                        onRetry={(id) => void handleJobAction(id, 'retry')}
-                        onDelete={(id) => void handleDeleteJob(id)}
-                        onBulk={(ids, action) => runBulk(ids, action)}
-                        onRetryFailed={() => void handleRetryFailed()}
-                      />
-                    ) : (
-                      <LibraryPage embedded developer={developer} onRefreshAll={refreshAll} showNotice={showNotice} showError={showError} />
-                    )}
+                    <LibraryPage
+                      title={tr('nav.library')}
+                      developer={developer}
+                      tab={libraryTab}
+                      onTab={setLibraryTab}
+                      jobs={jobs}
+                      statusLabel={statusLabel}
+                      actions={jobActions}
+                      onRetry={(ids) => void runBulk(ids, 'retry')}
+                      onRemoveJobs={removeJobs}
+                      revision={libraryRevision}
+                      onChanged={libraryChanged}
+                      hidden={hidden}
+                      remove={remove}
+                      toast={toast}
+                      onError={showError}
+                      onJobsChanged={refreshJobs}
+                      onGoQueue={goQueue}
+                    />
                   </motion.section>
                 )}
 
@@ -1194,6 +1209,16 @@ export function App() {
         ) : null}
       </AnimatePresence>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} onLinks={(text) => receive({ text })} />
+      <JobSheet
+        job={developer ? jobs.find((j) => j.id === detailsId) ?? null : null}
+        onClose={() => setDetailsId(null)}
+        onRetry={(id) => {
+          setDetailsId(null);
+          void handleJobAction(id, 'retry');
+        }}
+        onOpenFile={(id) => void handleOpenFile(id)}
+        onOpenFolder={(id) => void handleOpenFolder(id)}
+      />
       <ShortcutSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <DropZone enabled={!blocked} onDrop={handleDrop} />
       <ToastStack toasts={toasts} dismiss={dismissToast} />

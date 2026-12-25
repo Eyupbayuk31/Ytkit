@@ -1,0 +1,323 @@
+/* Detail sheet from the right edge: library files and jobs. */
+
+.overlay--side {
+  padding: 0;
+  align-items: stretch;
+  justify-items: end;
+}
+
+.sheet {
+  width: min(468px, 100vw);
+  height: 100vh;
+  overflow: hidden;
+  border-left: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-3);
+  outline: none;
+}
+
+/* Toasts step aside, so "Geri al" never lies on top of the sheet's own buttons. */
+@media (min-width: 900px) {
+  body:has(.overlay--side:not([data-leaving])) .toast-stack {
+    right: 488px;
+  }
+}
+
+.sheet-layout {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.sheet-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.sheet-head .icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.sheet-title {
+  padding-left: 6px;
+  color: var(--text-muted);
+  font: 600 13px/1.3 var(--font-sans);
+}
+
+.sheet-gap {
+  flex: 1;
+}
+
+.sheet-star[aria-pressed='true'] {
+  color: var(--seal);
+}
+
+.sheet-star[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-5) var(--space-5) var(--space-6);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.item-stage {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+}
+
+.item-stage[data-kind='audio'] {
+  aspect-ratio: 2 / 1;
+}
+
+.item-stage .lib-cover,
+.item-stage .job-cover {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.item-title {
+  margin: var(--space-4) 0 2px;
+  font: 500 23px/1.25 var(--font-display);
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+
+.item-title:first-child {
+  margin-top: 0;
+}
+
+.item-by {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-small);
+}
+
+.item-gone {
+  margin: var(--space-4) 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius-s);
+  background: var(--warn-soft);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.item-actions:empty {
+  display: none;
+}
+
+.item-actions .btn {
+  flex: 1 1 auto;
+}
+
+.facts {
+  margin: var(--space-5) 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.fact dt {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.fact dd {
+  min-width: 0;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+/* Paths and ids get a line of their own, readable and easy to select. */
+.fact[data-long] {
+  display: block;
+}
+
+.fact[data-long] dd {
+  margin-top: 4px;
+  font: 400 11.5px/1.55 var(--font-mono);
+  text-align: left;
+  white-space: pre-wrap;
+  user-select: all;
+}
+
+.item-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin: var(--space-4) -10px 0;
+}
+
+.item-foot .btn {
+  text-decoration: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .item-foot .item-delete:hover:not(:disabled) {
+    background: var(--err-soft);
+    color: var(--err);
+  }
+}
+
+/* ── Tags ──────────────────────────────────────────────────────────────── */
+.item-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--space-4);
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  font-size: 12.5px;
+}
+
+.tag button {
+  height: 100%;
+  border: none;
+  border-radius: var(--radius-full);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.tag-name {
+  padding: 0 12px;
+}
+
+.tag-name:not(:last-child) {
+  padding-right: 4px;
+}
+
+.tag .tag-x {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  color: var(--text-faint);
+}
+
+.tag-name:hover {
+  color: var(--accent);
+}
+
+.tag-x:hover {
+  color: var(--err);
+}
+
+.tag-input {
+  width: 120px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--text);
+  font: 400 12.5px/1 var(--font-sans);
+}
+
+.tag-input:focus {
+  border-color: var(--accent);
+  border-style: solid;
+  outline: none;
+}
+
+/* ── Job details ───────────────────────────────────────────────────────── */
+.sheet-part {
+  margin-top: var(--space-5);
+}
+
+.sheet-part h3 {
+  margin: 0 0 var(--space-2);
+  font: 600 13px/1.3 var(--font-sans);
+}
+
+.problem {
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border: 1px solid var(--err-line);
+  border-radius: var(--radius-m);
+  background: var(--err-soft);
+}
+
+.problem-plain {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.problem-raw {
+  max-height: 180px;
+  margin: var(--space-3) 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  color: var(--text-muted);
+  font: 400 11.5px/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.attempts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attempts li {
+  display: grid;
+  gap: 2px;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--err);
+  font-size: 12.5px;
+}
+
+.attempts li[data-ok] {
+  border-left-color: var(--ok);
+}
+
+.attempt-name {
+  font: 500 12px/1.4 var(--font-mono);
+}
+
+.attempt-result {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}

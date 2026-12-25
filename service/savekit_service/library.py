@@ -7,6 +7,7 @@ import json
 import logging
 import shutil
 import subprocess
+import threading
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -155,6 +156,8 @@ class LibraryManager:
         self.ws = ws
         self.thumbs_dir = thumbs_dir
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
+        # Opening a full library asks for dozens of covers at once: two ffmpeg at a time are enough.
+        self._render_slots = threading.BoundedSemaphore(2)
 
     def index_file(
         self,
@@ -190,7 +193,8 @@ class LibraryManager:
             media_type=mtype,
             ext=ext.lstrip("."),
             size=st.st_size,
-            duration=meta.get("duration") if meta.get("duration") is not None else (job.get("duration") if job else None),
+            # ffprobe reports one frame's length for a picture; it would show up as "0:00".
+            duration=None if mtype == "image" else meta.get("duration") or (job.get("duration") if job else None),
             width=meta.get("width"),
             height=meta.get("height"),
             vcodec=meta.get("vcodec"),
@@ -206,7 +210,7 @@ class LibraryManager:
         indexed: list[dict[str, Any]] = []
         for fp_str in files:
             p = Path(fp_str)
-            item = self.index_file(p, job=job, probe=False)
+            item = self.index_file(p, job=job)
             if item:
                 indexed.append(item)
         return indexed
@@ -249,14 +253,16 @@ class LibraryManager:
         by_media: dict[str, list[dict[str, Any]]] = defaultdict(list)
         by_hash: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for it in items:
-            if it.get("platform") and it.get("mediaId"):
-                by_media[f"media:{it['platform']}:{it['mediaId']}"].append(it)
+            if it.get("platform") and it.get("mediaId") and it.get("mediaType") in ("video", "audio"):
+                by_media[f"{it['platform']}:{it['mediaId']}:{it['mediaType']}"].append(it)
             if it.get("hashQuick"):
-                by_hash[f"hash:{it['hashQuick']}"].append(it)
+                by_hash[it["hashQuick"]].append(it)
 
+        buckets = [("same_media_id", b) for same in by_media.values() if len(same) > 1 for b in self._same_recording(same)]
+        buckets += [("same_content_hash", b) for b in by_hash.values()]
         groups: list[dict[str, Any]] = []
         seen_signatures: set[tuple[str, ...]] = set()
-        for key, bucket in [*by_media.items(), *by_hash.items()]:
+        for reason, bucket in buckets:
             if len(bucket) < 2:
                 continue
             sig = tuple(sorted(x["id"] for x in bucket))
@@ -265,16 +271,41 @@ class LibraryManager:
             seen_signatures.add(sig)
             ranked = sorted(
                 bucket,
-                key=lambda x: ((x.get("height") or 0) * (x.get("width") or 0), x.get("size") or 0),
+                # Between equals, the one that still knows where it came from.
+                key=lambda x: ((x.get("height") or 0) * (x.get("width") or 0), x.get("size") or 0, bool(x.get("url"))),
                 reverse=True,
             )
             groups.append(
                 {
-                    "reason": "same_media_id" if key.startswith("media:") else "same_content_hash",
+                    "reason": reason,
                     "recommendedKeepId": ranked[0]["id"],
                     "items": ranked,
                 }
             )
+        return groups
+
+    def _same_recording(self, items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        """Split files of one media id into groups that really hold the same recording.
+
+        A job gives its media id to every file it wrote: the pictures of an album, the chapters or
+        parts of a video, a whole playlist. Those are different files, and so are two cuts of one
+        video. Only a job's single, uncut file counts, next to others of the same length.
+        """
+        whole = []
+        for it in items:
+            job = self.db.get_job(it["jobId"]) if it.get("jobId") else None
+            if not job or not it.get("duration") or len(job.get("outputFiles") or []) > 1:
+                continue
+            opts = job.get("options") or {}
+            if opts.get("mode") == "clip" or opts.get("clipStart") is not None or opts.get("clipEnd") is not None:
+                continue
+            whole.append(it)
+        groups: list[list[dict[str, Any]]] = []
+        for it in sorted(whole, key=lambda x: float(x["duration"])):
+            if groups and float(it["duration"]) - float(groups[-1][0]["duration"]) <= 2.0:
+                groups[-1].append(it)
+            else:
+                groups.append([it])
         return groups
 
     def resolve_duplicates(self, keep_id: str, remove_ids: list[str], allowed_root: Path) -> dict[str, Any]:
@@ -291,54 +322,87 @@ class LibraryManager:
                 if p.exists():
                     send_to_trash(p, allowed_root)
                 self.db.delete_library_item(rid)
+                self.forget_renders(rid)
                 removed += 1
             except Exception as exc:
                 errors.append({"id": rid, "error": str(exc)})
         return {"keepId": keep_id, "removedCount": removed, "errors": errors}
 
     def generate_thumbnail(self, item: dict[str, Any]) -> Path | None:
+        """Cover for a library card: a frame of the video, the picture itself, or the art inside a song."""
         src = Path(item["path"])
-        if not src.exists():
-            return None
         dest = self.thumbs_dir / f"{item['id']}.jpg"
         if dest.exists():
             return dest
+        if not src.exists():
+            return None
         mtype = item.get("mediaType")
         if mtype == "image":
-            try:
-                from PIL import Image
-
-                with Image.open(src) as img:
-                    rgb = img.convert("RGB")
-                    rgb.thumbnail((320, 320))
-                    rgb.save(dest, "JPEG", quality=82)
-                return dest
-            except Exception:
-                return None
+            with self._render_slots:
+                return self._image_thumbnail(src, dest)
         if mtype == "video":
-            ffmpeg = self.ffmpeg.ffmpeg_path()
-            if not ffmpeg:
-                return None
-            proc = subprocess.run(
-                [
-                    str(ffmpeg),
-                    "-y",
-                    "-ss",
-                    "00:00:01",
-                    "-i",
-                    str(src),
-                    "-vframes",
-                    "1",
-                    "-vf",
-                    "scale=320:-1",
-                    str(dest),
-                ],
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-            if proc.returncode == 0 and dest.exists():
+            # Past the opening black frame or logo, but still inside short clips.
+            at = min(30.0, float(item.get("duration") or 10.0) * 0.1)
+            return self._render(["-ss", f"{at:.2f}", "-i", str(src), "-frames:v", "1", "-vf", "scale=480:-2"], dest)
+        if mtype == "audio":
+            return self._render(["-i", str(src), "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=480:-2"], dest)
+        return None
+
+    def generate_preview(self, item: dict[str, Any]) -> Path | None:
+        """Three silent seconds from the middle of a video, small enough to send whole."""
+        src = Path(item["path"])
+        dest = self.thumbs_dir / f"{item['id']}.preview.mp4"
+        if dest.exists():
+            return dest
+        if item.get("mediaType") != "video" or not src.exists():
+            return None
+        at = float(item.get("duration") or 0.0) * 0.35
+        return self._render(
+            [
+                "-ss", f"{at:.2f}", "-i", str(src), "-t", "3", "-an", "-sn", "-dn",
+                "-vf", "scale='min(480,iw)':-2,fps=24", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            ],
+            dest,
+        )  # fmt: skip
+
+    def forget_renders(self, item_id: str) -> None:
+        for name in (f"{item_id}.jpg", f"{item_id}.preview.mp4"):
+            (self.thumbs_dir / name).unlink(missing_ok=True)
+
+    @staticmethod
+    def _image_thumbnail(src: Path, dest: Path) -> Path | None:
+        try:
+            from PIL import Image
+
+            with Image.open(src) as img:
+                rgb = img.convert("RGB")
+                rgb.thumbnail((640, 640))
+                rgb.save(dest, "JPEG", quality=82)
+            return dest
+        except Exception:
+            return None
+
+    def _render(self, args: list[str], dest: Path) -> Path | None:
+        ffmpeg = self.ffmpeg.ffmpeg_path()
+        if not ffmpeg:
+            return None
+        # Written under another name first: a half-finished file must never be taken for the cover.
+        part = dest.with_name(f"{dest.stem}.{uuid.uuid4().hex[:8]}.part{dest.suffix}")
+        with self._render_slots:
+            if dest.exists():
                 return dest
+            try:
+                proc = subprocess.run(
+                    [str(ffmpeg), "-y", "-v", "error", *args, str(part)], capture_output=True, timeout=20, check=False
+                )
+                if proc.returncode == 0 and part.exists() and part.stat().st_size > 0:
+                    part.replace(dest)
+                    return dest
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.debug("Library render failed for %s: %s", dest.name, exc)
+            finally:
+                part.unlink(missing_ok=True)
         return None
 
     def storage_stats(self, download_root: Path) -> dict[str, Any]:
@@ -369,7 +433,7 @@ class LibraryManager:
             "byType": dict(sorted(by_type.items(), key=lambda kv: kv[1], reverse=True)),
             "byUploader": dict(sorted(by_uploader.items(), key=lambda kv: kv[1], reverse=True)[:20]),
             "largestFiles": [
-                {"id": x["id"], "title": x["title"], "path": x["path"], "size": x["size"], "platform": x["platform"]}
+                {k: x.get(k) for k in ("id", "title", "path", "size", "platform", "mediaType", "url")}
                 for x in largest
             ],
             "freeDiskBytes": free_disk,
@@ -378,7 +442,9 @@ class LibraryManager:
     def activity_stats(self, range_key: str = "30d") -> dict[str, Any]:
         days_map = {"7d": 7, "30d": 30, "1y": 365}
         days = days_map.get(range_key, 30)
-        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        # Whole days on the user's own calendar, today included.
+        today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        since = (today - timedelta(days=days - 1)).astimezone(timezone.utc).isoformat()
         rows = self.db.list_activity_since(since)
         by_day: dict[str, dict[str, int]] = {}
         for r in rows:

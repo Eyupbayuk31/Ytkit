@@ -250,28 +250,6 @@ kbd {
   font-size: var(--text-small);
 }
 
-.job-main {
-  min-width: 0;
-}
-
-.job-title-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.job-title-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.job-error {
-  margin-top: 6px;
-  color: var(--err);
-}
-
 .failed-block {
   margin-top: var(--space-6);
 }
@@ -328,25 +306,6 @@ kbd {
   margin-top: 4px;
   color: var(--text-muted);
   font-size: var(--text-small);
-}
-
-.failed-details {
-  margin-top: 6px;
-  font-size: 12px;
-}
-
-.failed-details summary {
-  color: var(--text-faint);
-  cursor: pointer;
-}
-
-.failed-details code {
-  display: block;
-  margin-top: 4px;
-  color: var(--err);
-  font-family: var(--font-mono);
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 /* ── Unsaved changes bar ───────────────────────────────────────────────── */

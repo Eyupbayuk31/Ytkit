@@ -1,11 +1,11 @@
 import { memo, useEffect, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { ArrowUpToLine, FolderOpen, GripVertical, Pause, Play, Square, X } from 'lucide-react';
+import { ArrowUpToLine, FolderOpen, GripVertical, Info, Pause, Play, Square, X } from 'lucide-react';
 import { formatBytes, formatEta, formatSpeed, type JobRecord } from '../../api';
 import { useMode } from '../../design/mode';
 import { speedsOf } from '../../design/speedHistory';
 import { formatPercent } from '../../i18n';
-import { PlayIcon, playLabel } from '../../pages/HistoryView';
 import { AnimatedNumber, DoneCheck } from '../motionKit';
+import { PlayIcon, playLabel } from '../playLabel';
 import { platformName } from '../QueueRail';
 import { JobCover } from './JobCover';
 import { isRunning, progressParts, stageText, waitingText } from './jobStage';
@@ -21,6 +21,8 @@ export interface JobActions {
   /** Move within the waiting line: -1 up, +1 down, 'top' first. */
   move: (id: string, by: -1 | 1 | 'top') => void;
   toggleSelect: (id: string) => void;
+  /** Engine attempts, options and raw error of a job (developer mode). */
+  details: (id: string) => void;
 }
 
 interface Props {
@@ -153,6 +155,11 @@ export const JobCard = memo(function JobCard({ job, actions, place, onGrip, item
       {running && job.status === 'downloading' ? <SpeedLine samples={speedsOf(job.id)} /> : null}
 
       <div className="job-buttons">
+        {developer ? (
+          <IconButton label="Ayrıntılar" onClick={() => actions.details(job.id)} quiet>
+            <Info size={15} strokeWidth={1.8} />
+          </IconButton>
+        ) : null}
         <Buttons job={job} actions={actions} place={place} />
       </div>
     </article>

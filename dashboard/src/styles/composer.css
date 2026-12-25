@@ -394,42 +394,6 @@
   opacity: 0.75;
 }
 
-/* History groups & toolbar */
-.history-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 16px;
-}
-
-.history-toolbar .filters-row {
-  margin: 0;
-}
-
-.group-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 22px 0 10px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--muted);
-}
-
-.group-heading:first-child {
-  margin-top: 0;
-}
-
-.group-heading::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--border);
-}
-
 .group-count {
   font-family: var(--font-mono);
   font-weight: 500;

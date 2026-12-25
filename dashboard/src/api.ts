@@ -215,6 +215,15 @@ export function getStoredToken(): string {
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await (await send(path, init)).json()) as T;
+}
+
+/** A file from the service (covers, hover clips). */
+export async function apiBlob(path: string): Promise<Blob> {
+  return (await send(path)).blob();
+}
+
+async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const token = getStoredToken();
   const headers = new Headers(init.headers);
   // The browser sets the multipart boundary itself for uploads.
@@ -230,7 +239,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     const fields = extractFieldErrors(text);
     throw new ApiError(resp.status, readableError(text) || `HTTP ${resp.status}`, fields);
   }
-  return (await resp.json()) as T;
+  return resp;
 }
 
 export class ApiError extends Error {

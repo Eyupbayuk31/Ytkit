@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
+from . import shell_open
 from . import __version__
 from .app_updater import AppUpdater, is_metered_connection
 from .autostart import get_autostart_status, is_autostart_enabled, reconcile_autostart, set_autostart
@@ -83,7 +84,7 @@ from .security import (
     validate_public_url,
 )
 from .subscriptions import SubscriptionManager, export_subscriptions_opml, parse_subscriptions_opml
-from .trash import send_to_trash
+from .trash import ensure_inside_root, send_to_trash
 from .updater import EngineUpdater
 from .uri_scheme import register_uri_scheme
 from .url_utils import (
@@ -261,6 +262,10 @@ class LibraryUpdateRequest(BaseModel):
     rating: int | None = None
 
 
+class LibraryOpenRequest(BaseModel):
+    reveal: bool = False
+
+
 class DuplicatesResolveRequest(BaseModel):
     keep: str
     remove: list[str]
@@ -346,6 +351,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
 
     def _on_job_completed(job_rec: dict[str, Any]) -> None:
         library.index_job(job_rec)
+        # "job.completed" goes out before the file is indexed, too early to refresh the library on.
+        ws_manager.broadcast_threadsafe({"type": "library.changed", "jobId": job_rec["id"]})
         dispatch_job_hooks("job.completed", job_rec, db.get_settings().hooks)
 
     def _on_job_failed(job_rec: dict[str, Any]) -> None:
@@ -1665,20 +1672,26 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         limit: int = Query(default=100, ge=1, le=500),
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
-        items = db.list_library_items(
-            query=q,
-            platform=platform,
-            media_type=media_type,
-            uploader=uploader,
-            tag=tag,
-            favorite=favorite,
-            min_duration=min_duration,
-            sort=sort,
-            order=order,
-            offset=offset,
-            limit=limit,
-        )
-        return {"items": items, "count": len(items), "offset": offset, "limit": limit}
+        filters: dict[str, Any] = {
+            "query": q,
+            "platform": platform,
+            "media_type": media_type,
+            "uploader": uploader,
+            "tag": tag,
+            "favorite": favorite,
+            "min_duration": min_duration,
+        }
+
+        def read() -> dict[str, Any]:
+            items = db.list_library_items(**filters, sort=sort, order=order, offset=offset, limit=limit)
+            covers = db.job_thumbnails([it["jobId"] for it in items if it["jobId"]])
+            for it in items:
+                it["thumbnailUrl"] = covers.get(it["jobId"] or "")
+                it["fileExists"] = Path(it["path"]).is_file()
+            total = db.count_library_items(**filters)
+            return {"items": items, "count": len(items), "total": total, "offset": offset, "limit": limit}
+
+        return await asyncio.to_thread(read)
 
     @app.get("/api/library/facets")
     async def get_library_facets(_: str = Depends(require_token)) -> dict[str, Any]:
@@ -1733,7 +1746,35 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             except PermissionError as exc:
                 raise HTTPException(status_code=403, detail=str(exc)) from exc
         db.delete_library_item(item_id)
+        library.forget_renders(item_id)
         return {"deleted": True, "id": item_id, "trashed": trashed}
+
+    @app.post("/api/library/{item_id}/open")
+    async def open_library_item(
+        item_id: str,
+        body: LibraryOpenRequest | None = None,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        """Play the file with its default app, or show it in its folder."""
+        item = db.get_library_item(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Kütüphane öğesi bulunamadı.")
+        try:
+            target = ensure_inside_root(Path(item["path"]), Path(db.get_settings().downloadDir))
+            if not target.is_file():
+                raise HTTPException(status_code=404, detail="Dosya artık yerinde değil.")
+            await asyncio.to_thread(shell_open.reveal if body and body.reveal else shell_open.open_default, target)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"ok": True, "path": str(target)}
+
+    @app.get("/api/library/{item_id}/preview")
+    async def get_library_item_preview(item_id: str, _: str = Depends(require_token)):
+        item = db.get_library_item(item_id)
+        clip = await asyncio.to_thread(library.generate_preview, item) if item else None
+        if not clip:
+            raise HTTPException(status_code=404, detail="Önizleme yok.")
+        return FileResponse(clip, media_type="video/mp4")
 
     @app.get("/api/library/{item_id}/thumb")
     async def get_library_item_thumb(
@@ -1876,8 +1917,6 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         root = Path(settings.downloadDir).expanduser().resolve()
         input_paths = _resolve_local_media_inputs(body.inputs)
         # Validate path containment synchronously before queueing
-        from .trash import ensure_inside_root
-
         try:
             for p in input_paths:
                 ensure_inside_root(p, root)
@@ -1927,6 +1966,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
                 )
                 if done:
                     library.index_job(done)
+                    ws_manager.broadcast_threadsafe({"type": "library.changed", "jobId": job_id})
                 ws_manager.broadcast_threadsafe({"type": "job.completed", "jobId": job_id, "job": done})
             except Exception as exc:
                 failed = db.update_job(job_id, status="failed", stage="failed", error=str(exc))
@@ -2019,7 +2059,8 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     # ── F32.7: Storage quota & Recycle Bin cleanup ─────────────────────────
 
     @app.get("/api/storage/status")
-    async def get_storage_status(_: str = Depends(require_token)) -> dict[str, Any]:
+    def get_storage_status(_: str = Depends(require_token)) -> dict[str, Any]:
+        # Not async: walking a large download folder must not hold up every other request.
         settings = db.get_settings()
         root = Path(settings.downloadDir).expanduser()
         used_bytes = 0

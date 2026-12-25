@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { AlertTriangle, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
+import { AlertTriangle, Info, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
 import { formatSpeed, type HealthResponse, type JobRecord, type UserSettings } from '../api';
 import type { TranslationKey } from '../i18n';
 import { humanError } from '../design/humanError';
@@ -13,7 +14,7 @@ import { QueueRail, platformName } from '../components/QueueRail';
 import { StatsStrip } from '../components/StatsStrip';
 import type { ToastInput } from '../components/Toasts';
 
-/** Failed jobs listed here; the rest stay in Library › Son indirilenler. */
+/** Failed jobs listed at first; the rest open on request. */
 const FAILED_SHOWN = 5;
 
 export interface Cooldown {
@@ -58,6 +59,7 @@ export function QueuePage(p: Props) {
   const { developer } = useMode();
   const reduce = useReducedMotion();
   const { tr, actions } = p;
+  const [allFailed, setAllFailed] = useState(false);
   const active = p.queueJobs.filter((j) => j.status !== 'completed');
   const allPaused = active.length > 0 && active.every((j) => j.status === 'paused');
   const speed = active.filter(isRunning).reduce((sum, j) => sum + (j.speedBps ?? 0), 0);
@@ -164,21 +166,20 @@ export function QueuePage(p: Props) {
                 </button>
               </header>
               <ul className="failed-list">
-                {p.failedJobs.slice(0, FAILED_SHOWN).map((job) => (
+                {p.failedJobs.slice(0, allFailed ? undefined : FAILED_SHOWN).map((job) => (
                   <li key={job.id} className="failed-row">
                     <div className="failed-text">
                       <div className="failed-title">{job.title || job.url}</div>
                       <div className="failed-reason">
                         <span className="pill">{platformName(job.platform)}</span> {humanError(job.errorCategory)}
                       </div>
-                      {developer && job.error ? (
-                        <details className="failed-details">
-                          <summary>Ayrıntılar</summary>
-                          <code>{job.error}</code>
-                        </details>
-                      ) : null}
                     </div>
                     <div className="btn-row">
+                      {developer ? (
+                        <button type="button" className="icon-btn" aria-label="Ayrıntılar" title="Ayrıntılar" onClick={() => actions.details(job.id)}>
+                          <Info size={15} strokeWidth={1.8} />
+                        </button>
+                      ) : null}
                       <button type="button" className="btn btn-sm" onClick={() => p.onRetry(job.id)}>
                         <RotateCcw size={13} /> Tekrar dene
                       </button>
@@ -196,8 +197,8 @@ export function QueuePage(p: Props) {
                 ))}
               </ul>
               {p.failedJobs.length > FAILED_SHOWN ? (
-                <button type="button" className="link-btn" onClick={p.onShowHistory}>
-                  +{p.failedJobs.length - FAILED_SHOWN} başarısız daha
+                <button type="button" className="link-btn" onClick={() => setAllFailed((v) => !v)}>
+                  {allFailed ? 'Daha az göster' : `${p.failedJobs.length - FAILED_SHOWN} başarısız daha`}
                 </button>
               ) : null}
             </section>

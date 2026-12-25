@@ -34,7 +34,10 @@ export function timeAgo(iso?: string | null): string {
   if (diff < 3600) return `${Math.floor(diff / 60)} dk önce`;
   if (diff < 86400) return `${Math.floor(diff / 3600)} sa önce`;
   if (diff < 172800) return 'dün';
-  return `${Math.floor(diff / 86400)} gün önce`;
+  const days = Math.floor(diff / 86400);
+  if (days < 30) return `${days} gün önce`;
+  if (days < 365) return `${Math.floor(days / 30)} ay önce`;
+  return `${Math.floor(days / 365)} yıl önce`;
 }
 
 const HEALTH_LABEL: Record<string, string> = { green: 'Çalışıyor', yellow: 'Yavaş', red: 'Sorunlu', unknown: 'Bekleniyor' };

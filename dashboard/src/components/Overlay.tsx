@@ -7,25 +7,27 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select, textar
 
 /**
  * Modal layer over a plain dim: focus moves in, stays in, and returns where it was.
- * Escape or a click outside closes it.
+ * Escape or a click outside closes it. `side` makes it a sheet that slides in from the right.
  */
 export function Overlay({
   open,
   onClose,
   label,
   className = '',
+  side = false,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   label: string;
   className?: string;
+  side?: boolean;
   children: ReactNode;
 }) {
   return createPortal(
     <AnimatePresence>
       {open ? (
-        <Layer key="overlay" onClose={onClose} label={label} className={className}>
+        <Layer key="overlay" onClose={onClose} label={label} className={className} side={side}>
           {children}
         </Layer>
       ) : null}
@@ -34,7 +36,19 @@ export function Overlay({
   );
 }
 
-function Layer({ onClose, label, className, children }: { onClose: () => void; label: string; className: string; children: ReactNode }) {
+function Layer({
+  onClose,
+  label,
+  className,
+  side,
+  children,
+}: {
+  onClose: () => void;
+  label: string;
+  className: string;
+  side: boolean;
+  children: ReactNode;
+}) {
   const reduce = useReducedMotion();
   // While it fades out it must not catch clicks meant for the page below.
   const present = useIsPresent();
@@ -68,7 +82,7 @@ function Layer({ onClose, label, className, children }: { onClose: () => void; l
 
   return (
     <motion.div
-      className="overlay"
+      className={side ? 'overlay overlay--side' : 'overlay'}
       data-leaving={!present || undefined}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
@@ -84,11 +98,11 @@ function Layer({ onClose, label, className, children }: { onClose: () => void; l
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
-        className={`overlay-box ${className}`}
-        initial={reduce ? { opacity: 0 } : { opacity: 0, y: -10, scale: 0.985 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={reduce ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.99 }}
-        transition={{ duration: 0.18, ease: EASE_OUT }}
+        className={`${side ? 'sheet' : 'overlay-box'} ${className}`}
+        initial={reduce ? { opacity: 0 } : side ? { x: '100%' } : { opacity: 0, y: -10, scale: 0.985 }}
+        animate={side && !reduce ? { x: 0 } : { opacity: 1, y: 0, scale: 1 }}
+        exit={reduce ? { opacity: 0 } : side ? { x: '100%' } : { opacity: 0, y: -6, scale: 0.99 }}
+        transition={{ duration: side ? 0.32 : 0.18, ease: EASE_OUT }}
         onKeyDown={onKeyDown}
       >
         {children}

@@ -39,13 +39,6 @@
   "queue.clear": "Seçimi temizle",
   "queue.select": "İşi seç",
   "queue.child": "Alt iş",
-  "history.help": "Tamamlanan ve başarısız indirmeler. Diskten silinen dosyalar otomatik işaretlenir.",
-  "history.search": "Başlık, kanal veya bağlantı ara…",
-  "history.all": "Tüm platformlar",
-  "history.delete": "Kaydı sil",
-  "history.empty": "Eşleşen geçmiş kaydı bulunamadı.",
-  "history.select": "Geçmiş kaydını seç",
-  "history.missing": "Dosya silinmiş",
   "history.mark": "Filigranlı",
   "settings.help": "Klasör düzeni, kuyruk sınırları, eklenti eşleştirme ve YouTube SponsorBlock tercihleri.",
   "settings.language": "Dil",
@@ -80,7 +73,5 @@
   "nav.group.download": "İndir",
   "nav.group.automation": "Otomasyon",
   "nav.group.tools": "Araçlar",
-  "nav.group.system": "Sistem",
-  "library.tab.items": "Kütüphane",
-  "library.tab.recent": "Son indirilenler"
+  "nav.group.system": "Sistem"
 }

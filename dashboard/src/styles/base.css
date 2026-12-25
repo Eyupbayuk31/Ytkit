@@ -12,6 +12,8 @@ body,
 html {
   scrollbar-color: var(--line-strong) transparent;
   scrollbar-width: thin;
+  /* Short and long pages keep the same width: nothing jumps when a search empties the list. */
+  scrollbar-gutter: stable;
 }
 
 body {

@@ -283,7 +283,7 @@ Tüm abonelikleri YouTube uyumlu OPML 2.0 XML olarak dışa aktarır.
 OPML dosyasından toplu abonelik içe aktarır (`multipart/form-data`, `?seedExisting=true`).
 
 ### `GET /api/library`
-`library_items` dizininde FTS5 tam metin arama, platform, tür, yükleyen, etiket, favori, minimum süre, sıralama ve sayfalama destekli kütüphane sorgusu döner.
+`library_items` dizininde FTS5 tam metin arama, platform, tür, yükleyen, etiket, favori, minimum süre, sıralama ve sayfalama destekli kütüphane sorgusu döner. `count` bu sayfadaki, `total` süzgece uyan bütün öğelerin sayısıdır. Her öğede ayrıca `thumbnailUrl` (sitenin kapak adresi, varsa) ve `fileExists` bulunur.
 
 ### `GET /api/library/facets`
 Kütüphanedeki platform, tür, yükleyen ve etiket sayılarını döner.
@@ -292,7 +292,7 @@ Kütüphanedeki platform, tür, yükleyen ve etiket sayılarını döner.
 İndirme klasörünü tarayarak yeni medya dosyalarını kütüphaneye ekler ve silinenleri `missing=1` olarak işaretler.
 
 ### `GET /api/library/duplicates`
-Aynı `platform+media_id` veya aynı hızlı içerik özeti (`hash_quick`) olan yinelenen dosya gruplarını ve tutulması önerilen en yüksek kaliteli öğeyi döner.
+Yinelenen dosya gruplarını ve her grupta tutulması önerilen en yüksek kaliteli öğeyi (`recommendedKeepId`) döner. `reason`: `same_content_hash` (aynı içerik) veya `same_media_id` (aynı video ya da ses ayrı ayrı indirilmiş; tür ve süre de aynı olmalıdır). Bir albümün, listenin, bölümlere ayrılmış videonun dosyaları ve kırpılmış parçalar yinelenen sayılmaz.
 
 ### `POST /api/library/duplicates/resolve`
 Seçilen yinelenen dosyaları (`keep`, `remove`) yalnızca indirme klasörü içinde kalmak şartıyla Geri Dönüşüm Kutusu'na taşır.
@@ -304,7 +304,13 @@ Kütüphane öğesinin başlık, etiketler, favori veya puan (`1..5`) alanların
 Kütüphane kaydını siler (`?deleteFile=true` iken dosyayı Geri Dönüşüm Kutusu'na taşır).
 
 ### `GET /api/library/{item_id}/thumb`
-Öğe için yerel ffmpeg/Pillow ile üretilip önbelleklenen küçük resmi (`image/jpeg`) döner.
+Öğe için yerel ffmpeg/Pillow ile üretilip önbelleklenen küçük resmi (`image/jpeg`) döner. Videoda bir kare, görselde kendisi, seste dosyaya gömülü kapaktır; yoksa `404`.
+
+### `GET /api/library/{item_id}/preview`
+Videonun ortasından 3 saniyelik, sessiz, küçük bir kesit (`video/mp4`) döner. İlk istekte üretilir, sonra önbellekten gelir; video değilse ya da FFmpeg yoksa `404`.
+
+### `POST /api/library/{item_id}/open`
+Dosyayı varsayılan uygulamada açar; `{ "reveal": true }` ise klasöründe gösterir. Yalnız indirme klasöründeki medya dosyaları açılır (`403`); dosya yerinde değilse `404`.
 
 ### `POST /api/library/{item_id}/redownload`
 Kütüphane öğesinin kaynak URL'sini seçilen mod/kaliteyle yeniden kuyruğa ekler.
@@ -319,7 +325,7 @@ Ses dosyasının başlık, sanatçı, albüm, yıl ve tür etiketlerini (`mutage
 Kütüphanenin toplam, platform, tür ve yükleyen bazlı disk kullanımını ve en büyük 20 dosyayı döner.
 
 ### `GET /api/stats/activity`
-Seçilen aralıkta (`?range=7d|30d|1y`) gün bazında gerçek tamamlanan indirme adedi ve bayt toplamını döner.
+Seçilen aralıkta (`?range=7d|30d|1y`, bugün dahil) bilgisayarın yerel takvimine göre gün bazında gerçek tamamlanan indirme adedi ve bayt toplamını döner.
 
 ### `GET /api/stats/sponsorblock`
 Eklentinin bildirdiği toplam atlanan SponsorBlock segment adedi ve süresini döner.
@@ -384,6 +390,7 @@ Sunucu aşağıdaki JSON olaylarını yayınlar:
 - `connected`, `pong`
 - `job.created`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `job.paused`, `job.resumed`, `job.needs_auth`, `job.children`
   - `job.progress` alanları: `jobId`, `status`, `stage`, `engine`, `progress`, `downloadedBytes`, `totalBytes`, `speedBps`, `etaSeconds`, `title`, `uploader`, `thumbnailUrl`, `stream`. `stream`, görüntü ve ses ayrı ayrı inip sonra birleştirilirken `"video"` ya da `"audio"` olur; diğer durumlarda `null`dur. `progress` o an inen parçanın yüzdesidir.
+- `library.changed` (`{ jobId }`): biten indirme kütüphaneye eklendi. `job.completed` dosya dizine girmeden önce yayınlanır; kütüphane listesi bu olayla yenilenmelidir. `library.rescan` (`{ added, updated, missing, total }`)
 - `queue.state`, `queue.paused`, `queue.reordered`, `domain.cooldown`
 - `clipboard.detected` (`{ url, platform, detectedAt, action }`)
 - `pair.requests`, `onboarding.updated`

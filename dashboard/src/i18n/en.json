@@ -39,13 +39,6 @@
   "queue.clear": "Clear selection",
   "queue.select": "Select job",
   "queue.child": "Subtask",
-  "history.help": "Completed and failed downloads. Missing files are flagged automatically.",
-  "history.search": "Search by title, channel or link…",
-  "history.all": "All platforms",
-  "history.delete": "Delete record",
-  "history.empty": "No matching history entries.",
-  "history.select": "Select history entry",
-  "history.missing": "File deleted",
   "history.mark": "Watermarked",
   "settings.help": "Folders, queue limits, extension pairing and YouTube SponsorBlock preferences.",
   "settings.language": "Language",
@@ -80,7 +73,5 @@
   "nav.group.download": "Download",
   "nav.group.automation": "Automation",
   "nav.group.tools": "Tools",
-  "nav.group.system": "System",
-  "library.tab.items": "Library",
-  "library.tab.recent": "Recent downloads"
+  "nav.group.system": "System"
 }

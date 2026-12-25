@@ -33,6 +33,15 @@ const GROUPS: Array<{ title: string; rows: Row[] }> = [
       [['Ctrl', 'A'], 'Tüm işleri seç', true],
     ],
   },
+  {
+    title: 'Kütüphane',
+    rows: [
+      [['← ↑ ↓ →'], 'Dosyalar arasında gez'],
+      [['Enter'], 'Ayrıntıları aç'],
+      [['←', '→'], 'Ayrıntıda önceki ya da sonraki'],
+      [['Del'], 'Geri Dönüşüm Kutusu’na taşı'],
+    ],
+  },
 ];
 
 /** "?" opens it. Lists only what works in the current mode. */

@@ -275,36 +275,6 @@
   border-color: color-mix(in srgb, var(--err) 35%, var(--border));
 }
 
-.job-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.job-row {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.job-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.job-title {
-  font-weight: 600;
-  font-size: 14px;
-  line-height: 1.35;
-  word-break: break-word;
-}
-
 .job-meta {
   display: flex;
   flex-wrap: wrap;
@@ -419,16 +389,6 @@
   }
 }
 
-.job-row {
-  transition: border-color 160ms ease;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .job-row:hover {
-    border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-  }
-}
-
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -509,13 +469,6 @@
   font-size: 13.5px;
 }
 
-.filters-row {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
-}
-
 @media (max-width: 900px) {
   .shell {
     grid-template-columns: minmax(0, 1fr);
@@ -568,7 +521,6 @@
   .btn,
   .btn svg,
   .nav-btn,
-  .job-row,
   .progress-bar {
     transition: none;
   }
